@@ -199,8 +199,6 @@ def run_live(args):
     for step in plan.steps.values():
         for rule in step.rules:
             for action in rule.actions:
-                if isinstance(action, Cancel) or isinstance(action, Trade) and not isinstance(action, Close):
-                    raise CommandError("Initial live mode supports CLOSE, not entry or CANCEL")
                 if isinstance(action, Close) and (rule.repeat is not Repeat.ONCE or action.on_failure is not OnFailure.SUSPEND):
                     raise CommandError("Live CLOSE requires ONCE and SUSPEND")
     digest = sha256(source).hexdigest()
