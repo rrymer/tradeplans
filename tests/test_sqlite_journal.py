@@ -136,6 +136,123 @@ class JournalTests(unittest.TestCase):
                 reopened.reserve_order(self.event(EventKind.ACTION_RESERVED, action="BUY",
                     target="shares", order_id=None, payload=self.payload()))
 
+    def etf_fill(self):
+        # Redacted live IBIT response; identifiers unrelated to reconciliation omitted.
+        return {"orderId": 42, "status": "FILLED", "session": "NORMAL",
+                "duration": "GOOD_TILL_CANCEL", "orderType": "LIMIT",
+                "quantity": 1.0, "filledQuantity": 1.0, "remainingQuantity": 0.0,
+                "price": 26.84, "orderStrategyType": "SINGLE",
+                "orderLegCollection": [{"orderLegType": "EQUITY", "legId": 1,
+                    "instrument": {"assetType": "COLLECTIVE_INVESTMENT", "symbol": "IBIT",
+                                   "type": "EXCHANGE_TRADED_FUND"},
+                    "instruction": "BUY", "positionEffect": "OPENING", "quantity": 1.0}],
+                "orderActivityCollection": [{"activityType": "EXECUTION", "executionType": "FILL",
+                    "quantity": 1.0, "orderRemainingQuantity": 0.0,
+                    "executionLegs": [{"legId": 1, "quantity": 1.0, "price": 26.84}]}]}
+
+    def reserve_etf(self, *, link=True):
+        payload = {"orderLegCollection": [{"instruction": "BUY", "quantity": 1,
+                                           "instrument": {"assetType": "EQUITY", "symbol": "IBIT"}}]}
+        self.journal.activate("entry")
+        self.journal.reserve_order(self.event(EventKind.ACTION_RESERVED, action="BUY",
+                                               target="shares", order_id=None, payload=payload))
+        if link:
+            self.journal.append(self.event(EventKind.ORDER_LINKED, order_id=42))
+        self.journal.append(self.event(EventKind.RUN_SUSPENDED, reason="Unsupported order leg"))
+
+    def test_etf_normal_observation_preserves_raw_snapshot(self):
+        with self.journal:
+            self.reserve_etf()
+            snapshot = self.etf_fill()
+            event = self.event(EventKind.ORDER_OBSERVED, order_id=42, status="FILLED", snapshot=snapshot)
+            self.journal.append(event)
+            self.journal.append(replace(event, kind=EventKind.ACTION_RESOLVED))
+            self.assertEqual(self.journal.owned_legs("shares"), {("EQUITY", "IBIT"): 1})
+            self.assertEqual(self.journal.events()[-1].data["snapshot"], snapshot)
+
+    def test_reconcile_suspended_etf_then_abandon(self):
+        from unittest.mock import Mock
+        transport = Mock(_account_hash="account")
+        transport.get_order.return_value = self.etf_fill()
+        with self.journal:
+            self.reserve_etf()
+        with self.session() as journal:
+            before = journal.events()
+            resolved = journal.reconcile_order(transport)
+            self.assertEqual(resolved.kind, EventKind.ACTION_RESOLVED)
+            self.assertEqual(journal.events()[:-2], before)
+            self.assertEqual(journal.owned_legs("shares"), {("EQUITY", "IBIT"): 1})
+            self.assertEqual(resolved.data["snapshot"], self.etf_fill())
+            with self.assertRaisesRegex(JournalError, "No unresolved"):
+                journal.reconcile_order(transport)
+            with self.assertRaisesRegex(JournalError, "suspended"):
+                journal.recover("instance")
+            self.assertEqual(journal.abandon().data["released_legs"],
+                [{"target": "shares", "asset_type": "EQUITY", "symbol": "IBIT", "quantity": 1}])
+        transport.get_order.assert_called_once_with(42)
+        transport.place_order.assert_not_called()
+        transport.cancel_order.assert_not_called()
+
+    def test_reconcile_rejects_invalid_or_nonterminal_evidence_without_changes(self):
+        from unittest.mock import Mock
+        transport = Mock(_account_hash="account")
+        with self.journal:
+            self.reserve_etf()
+            before = self.journal.events()
+            for case in ("working", "wrong_symbol", "mutual_fund", "missing_fill", "wrong_id"):
+                snapshot = self.etf_fill()
+                if case == "working":
+                    snapshot["status"] = "WORKING"
+                elif case == "wrong_symbol":
+                    snapshot["orderLegCollection"][0]["instrument"]["symbol"] = "OTHER"
+                elif case == "mutual_fund":
+                    snapshot["orderLegCollection"][0]["instrument"]["type"] = "MUTUAL_FUND"
+                elif case == "missing_fill":
+                    snapshot["orderActivityCollection"] = []
+                else:
+                    snapshot["orderId"] = 43
+                transport.get_order.return_value = snapshot
+                with self.subTest(case=case), self.assertRaises(JournalError):
+                    self.journal.reconcile_order(transport)
+                self.assertEqual(self.journal.events(), before)
+                self.assertEqual(self.journal.owned_legs("shares"), {})
+            with self.assertRaisesRegex(JournalError, "unresolved"):
+                self.journal.abandon()
+        transport.place_order.assert_not_called()
+        transport.cancel_order.assert_not_called()
+
+    def test_reconcile_unlinked_or_wrong_account_never_reads_order(self):
+        from unittest.mock import Mock
+        transport = Mock(_account_hash="account")
+        with self.journal:
+            self.reserve_etf(link=False)
+            with self.assertRaisesRegex(JournalError, "Unlinked"):
+                self.journal.reconcile_order(transport)
+            transport._account_hash = "other"
+            with self.assertRaisesRegex(JournalError, "account differs"):
+                self.journal.reconcile_order(transport)
+        transport.get_order.assert_not_called()
+
+    def test_reconcile_cli(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import Mock
+        from tradeplans.cli.main import main
+        transport = Mock(_account_hash="account")
+        transport.get_order.return_value = self.etf_fill()
+        with self.journal:
+            self.reserve_etf()
+        with (patch.object(database, "default_db_path", return_value=self.path),
+              patch("tradeplans.conf.ensure_config_file"),
+              patch("tradeplans.brokers.schwab.api.account_numbers", return_value="account"),
+              patch("tradeplans.brokers.schwab.transport.SchwabHTTPTransport", return_value=transport),
+              redirect_stdout(StringIO()) as out):
+            self.assertEqual(main(["strategy", "reconcile", "inst"]), 0)
+            self.assertIn('"order_status": "FILLED"', out.getvalue())
+        transport.get_order.assert_called_once_with(42)
+        transport.place_order.assert_not_called()
+        transport.cancel_order.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

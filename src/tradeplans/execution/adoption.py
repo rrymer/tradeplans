@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 from tradeplans.brokers.schwab import api
+from tradeplans.brokers.schwab.instruments import instrument_key
 from tradeplans.execution.state import EventKind, StrategyEvent, StdoutJournal, append_checked
 from tradeplans.monitoring.strategy import schwab_snapshot
 from tradeplans.store.journal import JournalError, _integer
@@ -46,7 +47,7 @@ class AccountAdopter:
         holdings = {}
         for row in positions:
             instrument = row["instrument"]
-            key = (instrument.get("assetType"), instrument.get("symbol"))
+            key = instrument_key(instrument)
             if key not in self.keys.values():
                 continue
             long = _integer(row.get("longQuantity"))
@@ -76,7 +77,7 @@ class AccountAdopter:
                 raise JournalError("Unknown outstanding order structure")
             for leg in legs:
                 instrument = leg["instrument"]
-                if (instrument.get("assetType"), instrument.get("symbol")) in self.keys.values():
+                if instrument_key(instrument) in self.keys.values():
                     raise JournalError("Conflicting outstanding account order")
             for child in children:
                 check(child)

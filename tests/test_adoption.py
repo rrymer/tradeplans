@@ -206,3 +206,19 @@ class AdoptionTests(TestCase):
             self.assertEqual(main(["strategy", "abandon", "first", "--reason", "Replace"]), 0)
             self.assertIn('"status": "Abandoned"', out.getvalue())
             transport.assert_not_called()
+
+    def test_etf_holdings_and_conflicting_orders_use_canonical_identity(self):
+        instrument = {"assetType": "COLLECTIVE_INVESTMENT", "type": "EXCHANGE_TRADED_FUND",
+                      "symbol": "SPY"}
+        with patch("tradeplans.execution.adoption.api.get_positions", return_value=[
+                {"securitiesAccount": {"positions": [{"instrument": instrument,
+                    "longQuantity": 1.0, "shortQuantity": 0.0}]}}]):
+            with self.session("etf") as journal:
+                runner = self.start(journal)
+                runner.update()
+                self.assertEqual(journal.owned_legs("shares"), {("EQUITY", "SPY"): 1})
+                self.assertEqual(runner.adopter.snapshot()["positions.shares.quantity"], 1)
+                with patch("tradeplans.execution.adoption.api.get_account_orders", return_value=[
+                        {"status": "WORKING", "orderLegCollection": [{"instrument": instrument}]}]):
+                    with self.assertRaisesRegex(JournalError, "Conflicting"):
+                        runner.adopter.check_orders()

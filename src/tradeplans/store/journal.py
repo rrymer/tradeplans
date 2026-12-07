@@ -21,6 +21,7 @@ from tradeplans.execution.startup import RecoveredInstance, ReservedOrder
 from tradeplans.execution.state import EventKind, StrategyEvent
 from tradeplans.execution.rule_state import RULE_EVENTS, RuleState
 from tradeplans.strategy.core import EquityPosition, OptionsPosition, LegSide
+from tradeplans.brokers.schwab.instruments import instrument_key
 from . import database
 
 
@@ -59,7 +60,8 @@ def _legs(payload: dict) -> list[tuple[str, str, str, int]]:
         if not isinstance(leg, dict) or not isinstance(leg.get("instrument"), dict):
             raise JournalError("Invalid order leg")
         instrument = leg["instrument"]
-        asset, symbol, side = instrument.get("assetType"), instrument.get("symbol"), leg.get("instruction")
+        asset, symbol = instrument_key(instrument)
+        side = leg.get("instruction")
         if asset not in ("EQUITY", "OPTION") or not isinstance(symbol, str) or not symbol.strip() or side not in _SIGNS:
             raise JournalError("Unsupported order leg")
         result.append((asset, symbol, side, _integer(leg.get("quantity"), minimum=1)))
@@ -357,7 +359,7 @@ class SQLiteJournal(ReservationJournal):
             raise JournalError("Broker order legs differ from reserved payload")
         ids = {}
         for leg in snapshot["orderLegCollection"]:
-            key = (leg["instrument"]["assetType"], leg["instrument"]["symbol"], leg["instruction"], _integer(leg["quantity"], minimum=1))
+            key = (*instrument_key(leg["instrument"]), leg["instruction"], _integer(leg["quantity"], minimum=1))
             leg_id = _integer(leg.get("legId"), minimum=1)
             if leg_id in ids:
                 raise JournalError("Duplicate broker leg ID")
@@ -404,6 +406,63 @@ class SQLiteJournal(ReservationJournal):
                 ON CONFLICT(account_key,order_id,leg_index)
                 DO UPDATE SET filled_quantity=excluded.filled_quantity""",
                        (self.account_key, order_id, i, total))
+
+    def reconcile_order(self, transport) -> StrategyEvent:
+        """Read a linked terminal order and atomically resolve its reservation.
+
+        The caller supplies an account-bound transport. No broker writes or
+        runner continuation occur. Suspension and incomplete rule state remain.
+        The execution lock covers both the read and the projection commit.
+        """
+        if self._fd is None or self._owner_pid != os.getpid():
+            raise JournalError("Acquire the execution session in this process first")
+        account = getattr(transport, "_account_hash", None)
+        if not isinstance(account, str) or hashlib.sha256(account.encode()).hexdigest() != self.account_key:
+            raise JournalError("Reconciliation transport account differs from journal")
+        with self._transaction() as db:
+            instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
+            row = self._pending(db)
+            if row is None:
+                raise JournalError("No unresolved broker invocation")
+            if row["order_id"] is None:
+                raise JournalError("Unlinked reservation requires operator review")
+            order_id = _order_id(row["order_id"])
+            identity = {name: row[name] for name in ("invocation_id", "step_key", "action_path")}
+            if not db.execute(
+                "SELECT 1 FROM broker_order_link WHERE account_key=? AND order_id=? AND instance_id=? AND invocation_id=?",
+                (self.account_key, order_id, self.instance_id, row["invocation_id"]),
+            ).fetchone():
+                raise JournalError("Reservation has no matching broker link")
+        snapshot = transport.get_order(order_id)
+        from tradeplans.brokers.schwab.order import _STATUS
+        status = _STATUS.get(snapshot.get("status")) if isinstance(snapshot, dict) else None
+        if status is None or status.value not in _TERMINAL:
+            raise JournalError("Reconciliation requires a terminal broker order; no changes committed")
+        event = StrategyEvent(kind=EventKind.ORDER_OBSERVED,
+            instance_id=self.instance_id, definition_hash=self.definition_hash,
+            **identity, data={"order_id": order_id, "status": status.value, "snapshot": snapshot})
+        self._check_event(event)
+        with self._transaction() as db:
+            instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
+            row = self._match(db, event)
+            self._apply_observation(db, row, event)
+            self._append(db, event)
+            resolved = self._append(db, replace(event, kind=EventKind.ACTION_RESOLVED))
+            db.execute("UPDATE action_invocation SET resolved=1 WHERE instance_id=? AND invocation_id=?",
+                       (self.instance_id, row["invocation_id"]))
+            # A cleanly interrupted instance must not automatically continue
+            # after an explicit operator reconciliation either.
+            if not instance["suspended"]:
+                db.execute("UPDATE strategy_instance SET suspended=1 WHERE instance_id=?", (self.instance_id,))
+                self._append(db, StrategyEvent(kind=EventKind.RUN_SUSPENDED,
+                    instance_id=self.instance_id, definition_hash=self.definition_hash,
+                    step_key=instance["active_step_key"],
+                    data={"reason": "Operator reconciled terminal order; explicit disposition required"}))
+            return resolved
 
     def _rule_state(self, db):
         state = RuleState()

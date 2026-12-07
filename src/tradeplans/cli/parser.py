@@ -190,6 +190,9 @@ def build_parser() -> argparse.ArgumentParser:
     abandon.add_argument("instance_id", help="Persisted instance ID or unique prefix")
     abandon.add_argument("--reason", default="Operator requested abandonment", help="Reason recorded in the journal")
 
+    reconcile = strategy_commands.add_parser("reconcile", help="Reconcile a linked terminal broker order without resubmission or continuation")
+    reconcile.add_argument("instance_id", help="Persisted instance ID or unique prefix")
+
     strategy_run = strategy_commands.add_parser("run", help="Observe live decisions, simulate fills, or explicitly submit orders")
     strategy_run.add_argument("path", nargs="?", help="Strategy YAML file")
     strategy_run.add_argument("--plan", dest="plan_path", help="Strategy YAML file for execution or filtering --list")
