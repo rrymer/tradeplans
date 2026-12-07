@@ -26,7 +26,8 @@ class TaskGroup:
     catch-up bursts. Errors propagate and stop the group. No task retries.
     """
 
-    def __init__(self, tasks: Iterable[Task], *, clock=None, sleep=None, until: Task | None = None):
+    def __init__(self, tasks: Iterable[Task], *, clock=None, sleep=None, until: Task | None = None,
+                 shutdown_requested: Callable[[], bool] | None = None):
         self._clock = clock if clock is not None else time.monotonic
         self._sleep = sleep if sleep is not None else time.sleep
         self._pending = [(task, float("-inf")) for task in tasks]
@@ -38,6 +39,7 @@ class TaskGroup:
             raise ValueError("Completion task must belong to the group")
         self._until = until
         self._failed = False
+        self._shutdown_requested = shutdown_requested
 
     @property
     def pending(self) -> int:
@@ -49,6 +51,9 @@ class TaskGroup:
             raise RuntimeError("Task group already failed")
         try:
             for task, due in tuple(self._pending):
+                if self._shutdown_requested is not None and self._shutdown_requested():
+                    self._pending.clear()
+                    return True
                 if self._clock() < due:
                     continue
                 done = task.update()
@@ -69,4 +74,4 @@ class TaskGroup:
         while not self.tick():
             delay = min(due for _, due in self._pending) - self._clock()
             if delay > 0:
-                self._sleep(delay)
+                self._sleep(min(delay, 0.1) if self._shutdown_requested is not None else delay)

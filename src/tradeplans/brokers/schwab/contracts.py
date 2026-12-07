@@ -31,7 +31,7 @@ def resolve_option(symbol):
     if item.get("putCall") != right.value:
         raise ContractResolutionError("Option right metadata differs")
     return Option(name=symbol, underlying=Equity(root), expiration=expiration,
-                  strike=Decimal(strike) / 1000,
+                  strike=strike,
                   right=right,
                   multiplier=Decimal(100), settlement_type=Option.Settlement.PHYSICAL,
                   exercise_type=Option.Exercise.AMERICAN)

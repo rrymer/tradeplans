@@ -597,7 +597,7 @@ Earlier worked examples and acceptance cases describe intended semantics, not an
 
 The current parser accepts the `strategy.positions`, `strategy.steps`, and
 ordered `rules/actions` hierarchy described above. Legacy `plan.blocks`,
-`then.next`, and `STOP` syntax is no longer supported. Loading and monitoring are read-only. Explicit adoption mode persists ownership locally but cannot submit broker orders. Live execution remains gated on production authorization and account reconciliation.
+`then.next`, and `STOP` syntax is no longer supported. Loading and monitoring are read-only. ADOPT persists ownership locally without submitting an order. Explicit --submit authorizes supported live CLOSE actions subject to account reconciliation.
 
 ### Example `myplan.yaml`
 
@@ -920,9 +920,9 @@ strategy:
       rules: []
 ```
 
-Run only the entry update with `tradeplans strategy run plan.yaml --adopt-only --once`. This reads broker holdings, checks outstanding orders and all existing local claims, records POSITION_ADOPTED and advances. Account exposure is unchanged. A second invocation without resume creates a different instance; it cannot claim already allocated contracts. To inspect or resume, use `tradeplans strategy run --list --plan plan.yaml` and `tradeplans strategy run plan.yaml --adopt-only --resume INSTANCE_ID --once`.
+Run only the entry update with `tradeplans strategy run plan.yaml --submit --once`. This reads broker holdings, checks outstanding orders and all existing local claims, records POSITION_ADOPTED and advances. Account exposure is unchanged. A second invocation without resume creates a different instance; it cannot claim already allocated contracts. To inspect or resume, use `tradeplans strategy run --list --plan plan.yaml` and `tradeplans strategy run plan.yaml --submit --resume INSTANCE_ID --once`.
 
-The CLOSE rules above are future trading intent: if triggered in adoption mode, execution suspends without sending an order. A missing quote, contract metadata discrepancy, external holdings mismatch or conflicting order prevents safe continuation. The contract resolver uses exact chain metadata and rejects unsupported or missing terms. Manual trades can race account reads; local allocation is not tax-lot attribution or a broker-side lock. Ownership release is not implemented. Test with an isolated database before claiming real holdings.
+The CLOSE rules above can submit real orders under --submit. The initial live scope requires ONCE and SUSPEND; use diagnostic or dry-run mode for non-live testing. A missing quote, contract metadata discrepancy, external holdings mismatch or conflicting order prevents safe continuation. The contract resolver uses exact chain metadata and rejects unsupported or missing terms. Manual trades can race account reads; local allocation is not tax-lot attribution or a broker-side lock. Ownership release is not implemented. Test with an isolated database before claiming real holdings.
 
 
 ### Target quantity and dynamic sizing

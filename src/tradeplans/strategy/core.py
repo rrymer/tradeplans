@@ -166,6 +166,7 @@ class OrderOutcome(ActionOutcome):
     EXPIRED = "EXPIRED"
     ALREADY_FILLED = "ALREADY_FILLED"
     NO_TARGET = "NO_TARGET"
+    SHUTDOWN = "SHUTDOWN"
 
     @property
     def succeeded(self) -> bool:

@@ -115,7 +115,8 @@ class JournalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "durable journal"):
             runner.act(bind_action(action))
         factory.assert_not_called()
-        self.assertEqual(stream.getvalue(), "")
+        records = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual([row["kind"] for row in records], ["RUN_SUSPENDED"])
 
     def test_cannot_instantiate_unimplemented_journal(self):
         with self.assertRaises(TypeError):
@@ -146,10 +147,41 @@ class JournalTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises((ValueError, TypeError)):
                 event(**fields)
 
-    def test_emit_requires_journal(self):
+    def test_default_journal_is_fresh_and_non_durable(self):
+        first, second = StrategyRunner(self.strategy), StrategyRunner(self.strategy)
+        self.assertIsInstance(first.journal, StdoutJournal)
+        self.assertIsNot(first.journal, second.journal)
+        self.assertFalse(first.journal.durable)
+
+    def test_explicit_none_journal_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "requires a journal"):
+            StrategyRunner(self.strategy, journal=None)
+
+    def test_default_runner_records_rule_lifecycle(self):
+        from contextlib import redirect_stdout
+        stream = io.StringIO()
         runner = StrategyRunner(self.strategy)
-        with self.assertRaisesRegex(RuntimeError, "No execution journal"):
-            runner.emit_event(event())
+        with redirect_stdout(stream):
+            runner.update({})
+        records = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual([row["kind"] for row in records], ["RULE_INVOKED", "RULE_COMPLETED"])
+        self.assertEqual([row["sequence"] for row in records], [1, 2])
+        self.assertTrue(all(row["instance_id"] == runner.instance_id for row in records))
+
+    def test_advance_records_the_actual_action_identity(self):
+        source = PLAN.replace('{action: LOG, message: "hello"}', '{action: ADVANCE}')
+        strategy = YamlDocumentLoader().load(source)
+        stream = io.StringIO()
+        runner = StrategyRunner(strategy, journal=StdoutJournal(stream))
+        runner.update({})
+        records = [json.loads(line) for line in stream.getvalue().splitlines()]
+        invoked, advanced, completed = records
+        self.assertEqual(advanced["kind"], "STEP_ADVANCED")
+        self.assertEqual(advanced["action_path"], "start/rule[0]/action[0]")
+        self.assertTrue(advanced["invocation_id"])
+        self.assertIsNone(invoked["action_path"])
+        self.assertIsNone(completed["action_path"])
+        self.assertEqual(completed["step_key"], "start")
 
     def test_emit_calls_journal_exactly_once(self):
         e = event()

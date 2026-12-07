@@ -51,7 +51,8 @@ def observe_step(
 
 
 def schwab_snapshot(strategy: Strategy, *, simulated_positions: Mapping[str, int] | None = None,
-                    account_positions: Mapping[str, int] | None = None) -> dict[str, float | bool]:
+                    account_positions: Mapping[str, int] | None = None,
+                    read_account_positions: bool = False) -> dict[str, float | bool]:
     """Conservative read-only adapter for supported quote and equity holdings.
 
     This account-level snapshot is NOT plan ownership reconciliation. It must
@@ -59,7 +60,7 @@ def schwab_snapshot(strategy: Strategy, *, simulated_positions: Mapping[str, int
     """
     from tradeplans.brokers.schwab.api import get_positions
     from tradeplans.brokers.schwab.quotes import get_quotes, quote_price
-    from tradeplans.strategy.core import EquityPosition
+    from tradeplans.strategy.core import EquityPosition, OptionsPosition, LegSide
 
     refs = {
         name for step in strategy.steps.values()
@@ -82,10 +83,23 @@ def schwab_snapshot(strategy: Strategy, *, simulated_positions: Mapping[str, int
             continue
         if ref.startswith("account.positions."):
             _, _, alias, attr = ref.split(".")
-            if account_positions is None or alias not in account_positions or attr not in ("quantity", "is_flat"):
+            if attr not in ("quantity", "is_flat") or alias not in strategy.positions:
                 raise PlanConditionError(f"Account observation unavailable: {ref}")
-            qty = account_positions[alias]
-            result[ref] = qty if attr == "quantity" else qty == 0
+            if account_positions is not None and alias in account_positions:
+                qty = account_positions[alias]
+                result[ref] = qty if attr == "quantity" else qty == 0
+                continue
+            if not read_account_positions or account_positions is not None:
+                raise PlanConditionError(f"Account observation unavailable: {ref}")
+            position = strategy.positions[alias]
+            if isinstance(position, EquityPosition):
+                symbol = position.symbol.name
+            elif (isinstance(position, OptionsPosition) and len(position.legs) == 1
+                  and position.legs[0].side is LegSide.BUY and position.legs[0].ratio == 1):
+                symbol = position.legs[0].contract.name
+            else:
+                raise PlanConditionError(f"Unsupported account position structure: {ref}")
+            position_requests[ref] = (symbol.upper(), attr)
             continue
         if ref.startswith("positions."):
             parts = ref.split(".")

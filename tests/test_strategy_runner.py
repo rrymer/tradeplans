@@ -154,7 +154,7 @@ class StrategyRunnerTests(unittest.TestCase):
             '- {action: BUY, target: shares, sizing: 1, order: {type: MARKET, tif: DAY}}',
         ))
         runner = StrategyRunner(plan)
-        with self.assertRaisesRegex(RuntimeError, "execution journal"):
+        with self.assertRaisesRegex(RuntimeError, "durable journal"):
             runner.update({"spy.close": 550})
         self.assertTrue(runner.suspended)
         self.assertEqual(runner.active_step_key, "enter")

@@ -78,6 +78,37 @@ class TailTests(unittest.TestCase):
                     self.assertEqual(events[0]["data"]["reason"], "test")
                     self.assertEqual(read_events("instance", path=path, lines=1)[0]["sequence"], 2)
 
+    def test_global_tail_follows_new_instances_without_repeating_sequences(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "test.sqlite3"
+            with patch.object(database, "legacy_db_path", return_value=path.with_suffix(".legacy")):
+                with SQLiteJournal("first", "hash1", "account", path=path) as journal:
+                    journal.activate("enter")
+                    task = tail_task(path=path, lines=0, follow=True)
+                    with redirect_stdout(StringIO()) as out:
+                        self.assertFalse(task.update())
+                        journal.append(StrategyEvent(kind=EventKind.RUN_SUSPENDED,
+                            instance_id="first", definition_hash="hash1", step_key="enter",
+                            data={"reason": "test"}))
+                        self.assertFalse(task.update())
+                with SQLiteJournal("second", "hash2", "account", path=path) as journal:
+                    journal.activate("enter")
+                    with redirect_stdout(out):
+                        self.assertFalse(task.update())
+                        self.assertFalse(task.update())
+                    events = [json.loads(line) for line in out.getvalue().splitlines()]
+                    self.assertEqual([(e["instance_id"], e["sequence"]) for e in events],
+                                     [("first", 2), ("second", 1)])
+                    self.assertLess(events[0]["journal_cursor"], events[1]["journal_cursor"])
+                    recent = read_events(path=path, lines=2)
+                    self.assertEqual(recent, events)
+                    self.assertEqual(read_events("second", path=path)[0]["sequence"], 1)
+                    self.assertEqual(read_events(path=path, after=events[-1]["journal_cursor"]), [])
+                    with (patch("tradeplans.conf.ensure_config_file"),
+                          redirect_stdout(StringIO()) as cli_out):
+                        self.assertEqual(main(["db", "tail", "--source", str(path), "-n", "2"]), 0)
+                    self.assertEqual([json.loads(line) for line in cli_out.getvalue().splitlines()], events)
+
     def test_missing_database_not_created(self):
         import sqlite3
         with TemporaryDirectory() as root:

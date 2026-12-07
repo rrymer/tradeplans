@@ -155,21 +155,29 @@ class Order(ABC):
         """Request cancellation; success does not imply canceled."""
 
     def execute(self, *, poll_seconds: float = 5.0,
-                wait: Callable[[float], None] = time.sleep) -> OrderOutcome:
+                wait: Callable[[float], None] = time.sleep,
+                shutdown_requested: Callable[[], bool] | None = None) -> OrderOutcome:
         """Execute one durable order lifecycle without controlling run state.
 
         A restored order is reconciled without resubmission. Exceptions
         propagate to the caller; an ambiguous effect is never retried.
+        A cooperative shutdown is deferred from reservation through linking.
+        After linking, polling may stop without canceling or resolving an order.
         """
         if not self.journal.durable:
             raise RuntimeError("Order execution requires a durable journal")
         if type(poll_seconds) not in (int, float) or not 0 < poll_seconds <= 3600:
             raise ValueError("poll_seconds must be between 0 and 3600")
         cancellation = isinstance(self.source_action, Cancel)
+        if shutdown_requested is not None and shutdown_requested():
+            return OrderOutcome.SHUTDOWN
         if not self.is_restored:
+            # Do not inspect the stop flag between reserve and submit/link.
             self.reserve()
             self.submit()
         while True:
+            if shutdown_requested is not None and shutdown_requested():
+                return OrderOutcome.SHUTDOWN
             status = self.get_status()
             self.record_status(status)
             if status is OrderStatus.FILLED:
@@ -188,7 +196,16 @@ class Order(ABC):
                 OrderStatus.PARTIALLY_FILLED, OrderStatus.PENDING_CANCEL,
             ):
                 raise RuntimeError(f"Unrecognized order status: {status!r}")
-            wait(poll_seconds)
+            if shutdown_requested is None:
+                wait(poll_seconds)
+            else:
+                # Bound stop latency during a long poll interval without
+                # interrupting a broker read or its journal transaction.
+                remaining = poll_seconds
+                while remaining > 0 and not shutdown_requested():
+                    delay = min(remaining, 0.1)
+                    wait(delay)
+                    remaining -= delay
 
 
 def build_order(instruction: OrderInstruction,

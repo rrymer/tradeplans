@@ -51,8 +51,7 @@ Refactor status
 ---------------
 The action invocation/outcome boundary and resolved arguments are wired.
 Recovery retains a conservative final-ADVANCE guard. Simulation and
-diagnostic execution use explicit non-live executors. Live broker factory
-composition remains separate integration work.
+diagnostic execution use explicit non-live executors. Live order builders receive the pinned execution identity explicitly.
 """
 
 from __future__ import annotations
@@ -61,6 +60,7 @@ from collections.abc import Callable, Mapping
 import logging
 import math
 from uuid import uuid4
+from hashlib import sha256
 from decimal import Decimal
 from typing import Any
 
@@ -68,11 +68,14 @@ from tradeplans.strategy.contracts import ConditionEvaluator, Expression
 from tradeplans.strategy.core import Action, ActionOutcome, RunOutcome, Advance, OnFailure, OrderOutcome, Repeat, Rule, Strategy, StrategyStep
 from tradeplans.execution.order import Order, OrderInstruction
 from tradeplans.execution.action import ActionArguments, AdoptionService, action_inputs
-from tradeplans.execution.broker import ExecutionContext
+from tradeplans.execution.broker import ExecutionContext, OrderBuilder
 from types import MappingProxyType
 from tradeplans.strategy.evaluator import PlanConditionError, SnapshotConditionEvaluator
 from tradeplans.monitoring.strategy import schwab_snapshot
-from tradeplans.execution.state import EventKind, Journal, StrategyEvent, append_checked
+from tradeplans.execution.state import EventKind, Journal, StdoutJournal, StrategyEvent, append_checked
+
+
+_DEFAULT_JOURNAL = object()
 
 
 class StrategyRunner:
@@ -101,7 +104,8 @@ class StrategyRunner:
     Consume rule eligibility before executing its first action.
     Do not invoke further actions after suspension. Persist rule and
     step transitions before applying their corresponding in-memory changes
-    when a durable execution identity and journal are configured.
+    through the configured journal. Every runner has a journal; durable
+    execution requires explicit startup identity.
     Do not blindly replay interrupted rules or unresolved orders.
 
     Extension contract
@@ -112,8 +116,7 @@ class StrategyRunner:
 
     Current limitations
     -------------------
-    Recovery-specific constraints remain; the live broker factory is not
-    wired into the CLI. Simulation uses an explicit non-live executor.
+    Recovery-specific constraints remain; live execution is restricted by the CLI preflight. Simulation uses an explicit non-live executor.
     """
     def __init__(
         self,
@@ -123,12 +126,14 @@ class StrategyRunner:
         evaluator: ConditionEvaluator | None = None,
         active_step_key: str | None = None,
         order_factory: Callable[[OrderInstruction, Journal], Order] | None = None,
-        journal: Journal | None = None,
+        order_builder: OrderBuilder | None = None,
+        journal: Journal | object = _DEFAULT_JOURNAL,
         adopter: AdoptionService | None = None,
         order_executor: Callable[[OrderInstruction], OrderOutcome] | None = None,
         log_sink: Callable[[str], None] | None = None,
         poll_seconds: float = 5.0,
         rule_recovery=None,
+        shutdown_requested: Callable[[], bool] | None = None,
     ) -> None:
         if not isinstance(strategy, Strategy):
             raise TypeError("strategy must be a Strategy")
@@ -140,13 +145,21 @@ class StrategyRunner:
         self.active_step_key = resolved_step
         self._observation_source = observations or (lambda: schwab_snapshot(self.strategy))
         self.evaluator = evaluator or SnapshotConditionEvaluator()
+        if order_factory is not None and order_builder is not None:
+            raise ValueError("Configure only one order construction dependency")
         self.order_factory = order_factory
+        self.order_builder = order_builder
+        if journal is _DEFAULT_JOURNAL:
+            journal = StdoutJournal()
+        if journal is None:
+            raise ValueError("StrategyRunner requires a journal")
         self.journal = journal
         self.adopter = adopter
-        if order_executor is not None and (order_factory is not None or (journal is not None and journal.durable)):
+        if order_executor is not None and (order_factory is not None or order_builder is not None or journal.durable):
             raise ValueError("Non-live executor cannot share a durable order runtime")
         self.order_executor = order_executor
         self.log_sink = log_sink
+        self.shutdown_requested = shutdown_requested
         if type(poll_seconds) not in (int, float) or not 0 < poll_seconds <= 3600:
             raise ValueError("poll_seconds must be between 0 and 3600")
         self.poll_seconds = float(poll_seconds)
@@ -191,20 +204,32 @@ class StrategyRunner:
                for s, i in self._rearmed_rules):
             raise ValueError("Recovered rearming conflicts with repeat policy")
 
-    def _record(self, kind, *, step_key=None, data=None):
-        """Append a run-state event when execution identity and journal exist."""
-        if self.instance_id is None or self.journal is None:
-            return
+    def _ensure_execution_identity(self):
+        """Assign a transient identity only when no durable startup is required."""
+        if self.instance_id is None:
+            if self.journal.durable:
+                raise RuntimeError("Durable execution requires initialized identity")
+            # Programmatic definitions have no original document bytes.
+            # CLI startup supplies the exact source hash instead.
+            self.initialize_execution(instance_id=str(uuid4()),
+                                      definition_hash=sha256(repr(self.strategy).encode()).hexdigest())
+
+    def _record(self, kind, *, step_key=None, data=None, identity=None):
+        """Append every run-state event through the configured journal."""
+        self._ensure_execution_identity()
         self.emit_event(StrategyEvent(
             kind=kind, instance_id=self.instance_id,
             definition_hash=self.definition_hash,
             step_key=step_key or self.active_step_key, data=data or {},
+            action_path=identity.action_path if identity is not None else None,
+            invocation_id=identity.invocation_id if identity is not None else None,
         ))
 
     def _record_rule(self, kind, key, rule):
         """Record a rule transition using its pinned step and rule index."""
         self._record(kind, step_key=key[0],
-                     data={"rule_index": key[1], "repeat": rule.repeat.value})
+                     data={"rule_index": key[1], "repeat": rule.repeat.value,
+                           "rule_id": rule.id, "rule_name": rule.name})
 
 
     def emit_event(self, event: StrategyEvent) -> StrategyEvent:
@@ -247,7 +272,11 @@ class StrategyRunner:
             raise RuntimeError("evaluate_rules requires an active update snapshot")
         first: Rule | None = None
         for index, rule in enumerate(step.rules):
-            outcome = self.evaluator.evaluate(rule.condition, self._context)
+            try:
+                outcome = self.evaluator.evaluate(rule.condition, self._context)
+            except PlanConditionError as exc:
+                name = f" ({rule.name})" if rule.name else ""
+                raise PlanConditionError(f"WHEN in {step.key}/rule[{index}]{name}: {exc}") from exc
             if type(outcome) is not bool:
                 raise PlanConditionError(
                     f"WHEN in {step.key} rule[{index}] did not evaluate to a boolean"
@@ -283,24 +312,29 @@ class StrategyRunner:
         Resolve arguments immediately before invocation and pass only
         downstream dependencies. Recovered orders bypass resolution.
         """
+        identity = None
         try:
-            outcome = action.act(self.resolve_arguments(action))
+            arguments = self.resolve_arguments(action)
+            identity = arguments.identity
+            outcome = action.act(arguments)
             if not isinstance(outcome, ActionOutcome):
                 raise TypeError("Action.act must return an ActionOutcome")
+            if outcome is OrderOutcome.SHUTDOWN:
+                return outcome  # Intentional stop, not a failed or completed action.
             if outcome is RunOutcome.UNRESOLVED:
-                self.suspend(f"{action.verb}: unresolved execution")
+                self.suspend(f"{action.verb}: unresolved execution", identity=identity)
             elif outcome is RunOutcome.ADVANCE:
-                self.advance_step()
+                self.advance_step(identity=identity)
             elif not outcome.succeeded:
                 reason = f"{action.verb}: {outcome.value}"
                 if action.on_failure is OnFailure.SUSPEND:
-                    self.suspend(reason)
+                    self.suspend(reason, identity=identity)
                 else:
                     logging.getLogger(__name__).warning("Accepted action failure: %s", reason)
             return outcome
         except Exception as exc:
             if not self.suspended:
-                self.suspend(f"{action.verb} failed: {exc}")
+                self.suspend(f"{action.verb} failed: {exc}", identity=identity)
             raise
 
     def resolve_quantity(self, expression: int | Expression | None) -> int | None:
@@ -348,13 +382,13 @@ class StrategyRunner:
             )
         return ActionArguments(
             positions=self.strategy.positions, values=MappingProxyType(values),
-            journal=self.journal, order_factory=self.order_factory,
+            journal=self.journal, order_factory=self.order_factory, order_builder=self.order_builder,
             adopter=self.adopter, identity=identity, restored_order=self.active_order,
             poll_seconds=self.poll_seconds, order_executor=self.order_executor,
-            log_sink=self.log_sink,
+            log_sink=self.log_sink, shutdown_requested=self.shutdown_requested,
         )
 
-    def suspend(self, reason: str) -> None:
+    def suspend(self, reason: str, *, identity=None) -> None:
         """Block further updates and record the first suspension transition.
 
         Suspension is runner-owned execution state, not an action or order
@@ -365,10 +399,10 @@ class StrategyRunner:
         self.suspended = True
         self.suspend_reason = reason
         if not already_suspended:
-            self._record(EventKind.RUN_SUSPENDED, data={"reason": reason})
+            self._record(EventKind.RUN_SUSPENDED, data={"reason": reason}, identity=identity)
         logging.getLogger(__name__).error("Strategy %s suspended: %s", self.strategy.id, reason)
 
-    def advance_step(self) -> None:
+    def advance_step(self, *, identity=None) -> None:
         """Apply the active step's declared destination to run state.
 
         Validate the destination and record STEP_ADVANCED before updating
@@ -381,8 +415,12 @@ class StrategyRunner:
             raise ValueError(f"Step {step.key!r} has no destination")
         if destination not in self.strategy.steps:
             raise ValueError(f"Unknown destination step: {destination!r}")
-        self._record(EventKind.STEP_ADVANCED, data={"destination": destination})
+        self._record(EventKind.STEP_ADVANCED, data={"destination": destination}, identity=identity)
         self.active_step_key = destination
+
+    def stopping(self) -> bool:
+        """Read the cooperative stop request without changing execution state."""
+        return self.shutdown_requested is not None and self.shutdown_requested()
 
     def update(self, context: Mapping[str, Any] | None = None) -> bool:
         """Coordinate one sequential execution pass.
@@ -400,6 +438,9 @@ class StrategyRunner:
         """
         if self.suspended:
             raise RuntimeError(f"Strategy suspended: {self.suspend_reason}")
+        self._ensure_execution_identity()
+        if self.stopping():
+            return True
         step = self.get_step()
         if self.active_order is not None:
             return self._update_recovered_order()
@@ -416,6 +457,8 @@ class StrategyRunner:
 
             self._context = {**self._context, **self.strategy.parameter_context()}
             rule = self.evaluate_rules(step)
+            if self.stopping():
+                return True
             if rule is not None:
                 # Consume the whole rule before the first action; an interrupted
                 # sequence must not be replayed blindly on the next update.
@@ -428,8 +471,12 @@ class StrategyRunner:
                 self.active_rule = rule
                 actions = self.get_actions(rule)
                 for action in actions:
+                    if self.stopping():
+                        return True
                     self.active_action = action
-                    self.act(action)
+                    outcome = self.act(action)
+                    if outcome is OrderOutcome.SHUTDOWN:
+                        return True
                     if self.suspended:
                         break
                 if not self.suspended:
@@ -445,7 +492,7 @@ class StrategyRunner:
         finally:
             self._context = None
         # An ADVANCE to a terminal step is observed on the next update().
-        return False
+        return self.stopping()
 
     def _update_recovered_order(self) -> bool:
         """Coordinate recovery of an existing linked order commitment.
@@ -466,7 +513,9 @@ class StrategyRunner:
         index = next(i for i, item in enumerate(rule.actions) if item is action)
         try:
             # act applies the pinned action's failure policy.
-            self.act(action)
+            outcome = self.act(action)
+            if outcome is OrderOutcome.SHUTDOWN:
+                return True
             if self.suspended:
                 return False
             self.active_order = None
@@ -476,6 +525,8 @@ class StrategyRunner:
                 self.suspend("Recovered order resolved; remaining rule actions require operator review")
                 return False
             if remaining:
+                # The only allowed continuation is local ADVANCE; finish it
+                # to close the recovered rule without any new broker effect.
                 self.active_action = remaining[0]
                 self.act(remaining[0])
                 if self.suspended:

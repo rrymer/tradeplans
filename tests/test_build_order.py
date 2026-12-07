@@ -150,7 +150,7 @@ class BuildOrderTests(unittest.TestCase):
     def test_build_order_fails_without_journal_before_factory(self):
         runner = StrategyRunner(self.strategy, order_factory=self.factory)
         runner._context = {"spy.bid": 500}
-        with self.assertRaisesRegex(RuntimeError, "requires an execution journal"):
+        with self.assertRaisesRegex(RuntimeError, "durable journal"):
             self.execute(self.action, runner)
         self.factory.assert_not_called()
 

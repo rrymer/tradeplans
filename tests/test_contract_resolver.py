@@ -32,6 +32,19 @@ def contract(**overrides):
 
 
 class ContractResolverTests(unittest.TestCase):
+    def test_schwab_resolver_preserves_decoded_strike(self):
+        from unittest.mock import patch
+        from tradeplans.brokers.schwab.contracts import resolve_option
+        name = "IBIT  261231P00025000"
+        item = {"symbol": name, "nonStandard": False, "mini": False,
+                "settlementType": "P", "exerciseType": "A", "multiplier": 100,
+                "expirationDate": "2026-12-31T21:00:00Z", "strikePrice": 25,
+                "putCall": "PUT"}
+        with (patch("tradeplans.brokers.schwab.contracts.get_option_chain"),
+              patch("tradeplans.brokers.schwab.contracts.iter_option_contracts",
+                    return_value=[(None, None, None, item)])):
+            self.assertEqual(ContractResolver(resolve_option).resolve(name).strike, Decimal("25"))
+
     def test_metadata_supplies_contract_terms(self):
         resolver = ContractResolver({NAME: contract()}.get)
         result = resolver.resolve(NAME)

@@ -691,7 +691,7 @@ a step without a destination is terminal. Ordinary actions accept
 `on_failure: accept` or `on_failure: suspend` (default). Unresolved broker
 effects cannot be accepted. Legacy blocks, then/next and STOP are unsupported.
 The loader safely parses, compiles and validates the finite plan graph.
-No strategy orders are submitted. Both `positions add --plan ... --submit` and `strategy run ... --submit` remain disabled. See
+Plain strategy runs are read-only diagnostics; `--dry-run` simulates fills. Explicit `strategy run ... --submit` enables the supported durable live actions. `positions add --plan ... --submit` remains disabled. See
 [TradePlan loading](docs/tradeplan-loading.md) for the current supported subset.
 
 ### Adopt an existing position
@@ -699,17 +699,17 @@ No strategy orders are submitted. Both `positions add --plan ... --submit` and `
 Use the [complete adoption example](docs/tradeplan-loading.md#adopt-an-existing-position) with the exact option contract or equity symbol you already hold.
 
 ```bash
-uv run tradeplans strategy run plan.yaml --adopt-only --once
+uv run tradeplans strategy run plan.yaml --submit --once
 uv run tradeplans strategy run --list --plan plan.yaml
 uv run tradeplans db tail INSTANCE_ID -n 20
-uv run tradeplans strategy run plan.yaml --adopt-only --resume INSTANCE_ID --once
+uv run tradeplans strategy run plan.yaml --submit --resume INSTANCE_ID --once
 ```
 
-The first command starts a fresh durable instance and evaluates one update. The resume command restores an existing clean rule boundary, checks the exact YAML hash and reconciles account holdings. Listing is offline and sorts unfinished runs first, newest activity first within each group; unique instance ID prefixes are accepted for resume. Without `--once`, adoption mode polls until completion, suspension or interruption.
+The first command starts a fresh durable instance and evaluates one update. The resume command restores an existing clean rule boundary, checks the exact YAML hash and reconciles account holdings. Listing is offline and sorts unfinished runs first, newest activity first within each group; unique instance ID prefixes are accepted for resume. Without `--once`, live mode polls until completion, suspension or interruption. The live flag authorizes real orders if a CLOSE rule triggers.
 
 `ADOPT` claims a specified quantity of existing long equity shares or single-leg standard long equity option contracts. It does not buy, sell, cancel, or move securities at Schwab. `account.positions.<alias>.quantity` reports the matching account holding; `positions.<alias>.quantity` reports this instance's attributed quantity. Claims are persistent in SQLite. Do not manually trade the same instruments during management; aggregate holdings cannot establish individual lot attribution. There is no ownership-release or abandonment command yet. Test with mocks or an isolated database before adopting real holdings.
 
-The option loader in adoption mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Adoption mode does not support dashboard, synthetic data, or a separate JSONL journal. A triggered trade action suspends rather than submitting. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
+The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. A triggered trade action suspends rather than submitting. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
 
 ### Terminal dashboard
 

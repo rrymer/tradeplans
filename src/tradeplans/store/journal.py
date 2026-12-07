@@ -21,6 +21,7 @@ from tradeplans.execution.startup import RecoveredInstance, ReservedOrder
 from tradeplans.execution.state import EventKind, StrategyEvent
 from tradeplans.execution.rule_state import RULE_EVENTS, RuleState
 from tradeplans.strategy.core import EquityPosition, OptionsPosition, LegSide
+from tradeplans.brokers.schwab.instruments import instrument_key
 from . import database
 
 
@@ -59,7 +60,8 @@ def _legs(payload: dict) -> list[tuple[str, str, str, int]]:
         if not isinstance(leg, dict) or not isinstance(leg.get("instrument"), dict):
             raise JournalError("Invalid order leg")
         instrument = leg["instrument"]
-        asset, symbol, side = instrument.get("assetType"), instrument.get("symbol"), leg.get("instruction")
+        asset, symbol = instrument_key(instrument)
+        side = leg.get("instruction")
         if asset not in ("EQUITY", "OPTION") or not isinstance(symbol, str) or not symbol.strip() or side not in _SIGNS:
             raise JournalError("Unsupported order leg")
         result.append((asset, symbol, side, _integer(leg.get("quantity"), minimum=1)))
@@ -169,6 +171,38 @@ class SQLiteJournal(ReservationJournal):
                 raise JournalError("Instance already exists")
             db.execute("INSERT INTO strategy_instance(instance_id,definition_hash,account_key,active_step_key) VALUES (?,?,?,?)",
                        (self.instance_id, self.definition_hash, self.account_key, entry_step))
+            return self._append(db, event)
+
+    def _abandoned(self, db):
+        return db.execute("SELECT 1 FROM strategy_event WHERE instance_id=? AND kind=?",
+                          (self.instance_id, EventKind.RUN_ABANDONED.value)).fetchone() is not None
+
+    def abandon(self, *, reason: str = "Operator requested abandonment") -> StrategyEvent:
+        """Permanently retire an instance and release only its local ownership.
+
+        Requires the acquired execution lock and no unresolved broker invocation.
+        Preserve the historical rule/order/fill evidence, including incomplete
+        rules; never cancel orders or liquidate holdings. Release and event commit
+        in one transaction. Repeated abandonment is rejected.
+        """
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Abandonment reason required")
+        with self._transaction() as db:
+            instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is already abandoned")
+            if self._pending(db):
+                raise JournalError("Cannot abandon an instance with an unresolved broker order or reservation")
+            released = [dict(row) for row in db.execute(
+                """SELECT target,asset_type,symbol,quantity FROM strategy_owned_leg
+                   WHERE instance_id=? AND quantity<>0 ORDER BY target,asset_type,symbol""",
+                (self.instance_id,))]
+            event = StrategyEvent(kind=EventKind.RUN_ABANDONED,
+                instance_id=self.instance_id, definition_hash=self.definition_hash,
+                step_key=instance["active_step_key"],
+                data={"reason": reason, "released_legs": released})
+            db.execute("DELETE FROM strategy_owned_leg WHERE instance_id=?", (self.instance_id,))
+            db.execute("UPDATE strategy_instance SET suspended=1 WHERE instance_id=?", (self.instance_id,))
             return self._append(db, event)
 
     def _pending(self, db):
@@ -325,7 +359,7 @@ class SQLiteJournal(ReservationJournal):
             raise JournalError("Broker order legs differ from reserved payload")
         ids = {}
         for leg in snapshot["orderLegCollection"]:
-            key = (leg["instrument"]["assetType"], leg["instrument"]["symbol"], leg["instruction"], _integer(leg["quantity"], minimum=1))
+            key = (*instrument_key(leg["instrument"]), leg["instruction"], _integer(leg["quantity"], minimum=1))
             leg_id = _integer(leg.get("legId"), minimum=1)
             if leg_id in ids:
                 raise JournalError("Duplicate broker leg ID")
@@ -373,6 +407,161 @@ class SQLiteJournal(ReservationJournal):
                 DO UPDATE SET filled_quantity=excluded.filled_quantity""",
                        (self.account_key, order_id, i, total))
 
+    def reconcile_order(self, transport) -> StrategyEvent:
+        """Read a linked terminal order and atomically resolve its reservation.
+
+        The caller supplies an account-bound transport. No broker writes or
+        runner continuation occur. Suspension and incomplete rule state remain.
+        The execution lock covers both the read and the projection commit.
+        """
+        if self._fd is None or self._owner_pid != os.getpid():
+            raise JournalError("Acquire the execution session in this process first")
+        account = getattr(transport, "_account_hash", None)
+        if not isinstance(account, str) or hashlib.sha256(account.encode()).hexdigest() != self.account_key:
+            raise JournalError("Reconciliation transport account differs from journal")
+        with self._transaction() as db:
+            instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
+            row = self._pending(db)
+            if row is None:
+                raise JournalError("No unresolved broker invocation")
+            if row["order_id"] is None:
+                raise JournalError("Unlinked reservation requires operator review")
+            order_id = _order_id(row["order_id"])
+            identity = {name: row[name] for name in ("invocation_id", "step_key", "action_path")}
+            if not db.execute(
+                "SELECT 1 FROM broker_order_link WHERE account_key=? AND order_id=? AND instance_id=? AND invocation_id=?",
+                (self.account_key, order_id, self.instance_id, row["invocation_id"]),
+            ).fetchone():
+                raise JournalError("Reservation has no matching broker link")
+        snapshot = transport.get_order(order_id)
+        from tradeplans.brokers.schwab.order import _STATUS
+        status = _STATUS.get(snapshot.get("status")) if isinstance(snapshot, dict) else None
+        if status is None or status.value not in _TERMINAL:
+            raise JournalError("Reconciliation requires a terminal broker order; no changes committed")
+        event = StrategyEvent(kind=EventKind.ORDER_OBSERVED,
+            instance_id=self.instance_id, definition_hash=self.definition_hash,
+            **identity, data={"order_id": order_id, "status": status.value, "snapshot": snapshot})
+        self._check_event(event)
+        with self._transaction() as db:
+            instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
+            row = self._match(db, event)
+            self._apply_observation(db, row, event)
+            self._append(db, event)
+            resolved = self._append(db, replace(event, kind=EventKind.ACTION_RESOLVED))
+            db.execute("UPDATE action_invocation SET resolved=1 WHERE instance_id=? AND invocation_id=?",
+                       (self.instance_id, row["invocation_id"]))
+            # A cleanly interrupted instance must not automatically continue
+            # after an explicit operator reconciliation either.
+            if not instance["suspended"]:
+                db.execute("UPDATE strategy_instance SET suspended=1 WHERE instance_id=?", (self.instance_id,))
+                self._append(db, StrategyEvent(kind=EventKind.RUN_SUSPENDED,
+                    instance_id=self.instance_id, definition_hash=self.definition_hash,
+                    step_key=instance["active_step_key"],
+                    data={"reason": "Operator reconciled terminal order; explicit disposition required"}))
+            return resolved
+
+    def force_resume(self, strategy, *, definition_hash, reconciler):
+        """Complete only a proven filled trade followed by a final ADVANCE.
+
+        Validate the pinned plan and broker claims before committing. The
+        resume event, local transition and rule completion are atomic; no
+        previously executed action is replayed. Caller must hold the lock.
+        """
+        from uuid import uuid4
+        from tradeplans.strategy.core import Advance, Trade, Log
+        if definition_hash != self.definition_hash:
+            raise JournalError("Strategy definition differs from pinned journal version")
+        strategy.validate_rules(check_style=False).raise_for_errors()
+
+        def continuation(db):
+            instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
+            if not instance["suspended"] or self._pending(db):
+                raise JournalError("Forced resume requires suspension and no unresolved reservation")
+            rules = self._rule_state(db)
+            if rules.active is None or rules.active[0] != instance["active_step_key"]:
+                raise JournalError("Forced resume requires an incomplete active rule")
+            step_key, index = rules.active
+            step = strategy.steps.get(step_key)
+            if step is None or not 0 <= index < len(step.rules):
+                raise JournalError("Invalid pinned active rule")
+            rule = step.rules[index]
+            if (len(rule.actions) < 2 or not isinstance(rule.actions[-1], Advance)
+                    or not isinstance(rule.actions[-2], Trade)
+                    or any(not isinstance(action, Log) for action in rule.actions[:-2])
+                    or step.destination not in strategy.steps):
+                raise JournalError("Forced resume supports a filled trade followed by final ADVANCE only")
+            trade = rule.actions[-2]
+            prefix = f"{step_key}/rule[{index}]/"
+            trade_path = prefix + f"action[{len(rule.actions)-2}]"
+            advance_path = prefix + f"action[{len(rule.actions)-1}]"
+            invocation = db.execute("""SELECT sequence,data_json FROM strategy_event
+                WHERE instance_id=? AND kind='RULE_INVOKED' ORDER BY sequence DESC LIMIT 1""",
+                (self.instance_id,)).fetchone()
+            rows = db.execute("""SELECT * FROM action_invocation WHERE instance_id=?
+                AND step_key=? AND action_path=? AND resolved=1""",
+                (self.instance_id, step_key, trade_path)).fetchall()
+            if len(rows) != 1 or invocation is None:
+                raise JournalError("Missing unique resolved trade evidence")
+            row = rows[0]
+            if (row["action"], row["target"]) != (trade.verb, trade.target) or row["order_id"] is None:
+                raise JournalError("Resolved trade differs from pinned action")
+            if not db.execute("""SELECT 1 FROM broker_order_link WHERE account_key=? AND order_id=?
+                AND instance_id=? AND invocation_id=?""",
+                (self.account_key, row["order_id"], self.instance_id, row["invocation_id"])).fetchone():
+                raise JournalError("Missing matching broker link")
+            evidence = db.execute("""SELECT kind,sequence,data_json,action_path FROM strategy_event
+                WHERE instance_id=? AND invocation_id=? AND kind IN ('ACTION_RESERVED','ACTION_RESOLVED')
+                ORDER BY sequence""", (self.instance_id, row["invocation_id"])).fetchall()
+            if (len(evidence) != 2 or evidence[0]["kind"] != "ACTION_RESERVED"
+                    or evidence[1]["kind"] != "ACTION_RESOLVED"
+                    or evidence[0]["sequence"] <= invocation["sequence"]
+                    or any(e["action_path"] != trade_path for e in evidence)
+                    or json.loads(evidence[1]["data_json"]).get("status") != "FILLED"
+                    or json.loads(evidence[1]["data_json"]).get("order_id") != row["order_id"]):
+                raise JournalError("Forced resume requires a committed FILLED resolution in the active rule")
+            if db.execute("""SELECT 1 FROM strategy_event WHERE instance_id=? AND sequence>?
+                AND kind IN ('STEP_ADVANCED','RUN_ABANDONED','RUN_RESUMED')""",
+                (self.instance_id, invocation["sequence"])).fetchone():
+                raise JournalError("Active rule already advanced or resumed")
+            # Only the one known trade may have been reserved in this invocation.
+            if db.execute("""SELECT COUNT(*) FROM strategy_event WHERE instance_id=?
+                AND sequence>? AND kind='ACTION_RESERVED'""",
+                (self.instance_id, invocation["sequence"])).fetchone()[0] != 1:
+                raise JournalError("Ambiguous active rule execution history")
+            last = db.execute("SELECT MAX(sequence) FROM strategy_event WHERE instance_id=?",
+                              (self.instance_id,)).fetchone()[0]
+            recovered = RecoveredInstance(self.instance_id, self.definition_hash, step_key, last,
+                invoked_rules=tuple(sorted(rules.invoked)), rearmed_rules=tuple(sorted(rules.rearmed)),
+                incomplete_rule=rules.active)
+            return recovered, step.destination, advance_path, row["invocation_id"], json.loads(invocation["data_json"])
+
+        with self._transaction() as db:
+            before = continuation(db)
+        discrepancies = tuple(reconciler.reconcile(before[0]))
+        if discrepancies:
+            raise JournalError("Broker and journal disagree: " + "; ".join(discrepancies))
+        with self._transaction() as db:
+            current = continuation(db)
+            if current != before:
+                raise JournalError("Recovery state changed during reconciliation")
+            recovered, destination, path, trade_id, rule_data = current
+            identity = dict(instance_id=self.instance_id, definition_hash=self.definition_hash,
+                            step_key=recovered.active_step_key)
+            self._append(db, StrategyEvent(kind=EventKind.RUN_RESUMED, **identity,
+                action_path=path, data={"forced": True, "resolved_invocation_id": trade_id}))
+            self._append(db, StrategyEvent(kind=EventKind.STEP_ADVANCED, **identity,
+                action_path=path, invocation_id=str(uuid4()), data={"destination": destination}))
+            self._rule_state(db).apply(EventKind.RULE_COMPLETED, recovered.active_step_key, rule_data)
+            self._append(db, StrategyEvent(kind=EventKind.RULE_COMPLETED, **identity, data=rule_data))
+            db.execute("UPDATE strategy_instance SET suspended=0,active_step_key=? WHERE instance_id=?",
+                       (destination, self.instance_id))
+
     def _rule_state(self, db):
         state = RuleState()
         for row in db.execute("SELECT kind,step_key,data_json FROM strategy_event WHERE instance_id=? ORDER BY sequence",
@@ -384,10 +573,12 @@ class SQLiteJournal(ReservationJournal):
 
     def append(self, event: StrategyEvent) -> StrategyEvent:
         self._check_event(event)
-        if event.kind in (EventKind.ACTION_RESERVED, EventKind.PLAN_VERSION_ACTIVATED):
-            raise JournalError("Use the explicit reservation or activation boundary")
+        if event.kind in (EventKind.ACTION_RESERVED, EventKind.PLAN_VERSION_ACTIVATED, EventKind.RUN_ABANDONED, EventKind.RUN_RESUMED):
+            raise JournalError("Use the explicit reservation, activation or abandonment boundary")
         with self._transaction() as db:
             instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
             if event.kind in _ORDER_EVENTS:
                 row = self._match(db, event)
                 if event.kind is EventKind.ORDER_LINKED:
@@ -423,6 +614,10 @@ class SQLiteJournal(ReservationJournal):
                     self._rule_state(db).apply(event.kind, event.step_key, event.data)
                 except ValueError as exc:
                     raise JournalError(str(exc)) from exc
+            elif event.kind in (EventKind.RUN_SHUTDOWN_REQUESTED, EventKind.RUN_SHUTDOWN_COMPLETED):
+                # Operator shutdown is observational, not suspension or resolution.
+                if event.step_key != instance["active_step_key"]:
+                    raise JournalError("Shutdown event belongs to inactive step")
             elif event.kind is EventKind.RUN_SUSPENDED:
                 db.execute("UPDATE strategy_instance SET suspended=1 WHERE instance_id=?", (self.instance_id,))
             elif event.kind is EventKind.STEP_ADVANCED:
@@ -447,6 +642,8 @@ class SQLiteJournal(ReservationJournal):
             unresolved = tuple(r[0] for r in db.execute(
                 "SELECT invocation_id FROM action_invocation WHERE instance_id=? AND resolved=0",
                 (instance_id,)))
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
             if instance["suspended"]:
                 raise JournalError("Instance is durably suspended")
             rules = self._rule_state(db)

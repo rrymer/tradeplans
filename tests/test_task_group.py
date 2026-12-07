@@ -69,6 +69,22 @@ class TaskGroupTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             main(["group", "positions", "monitor"])
 
+    def test_shutdown_stops_scheduling_without_another_update(self):
+        now = [0.0]
+        requested = [False]
+        update = Mock(return_value=False)
+
+        def sleep(delay):
+            self.assertLessEqual(delay, 0.1)
+            now[0] += delay
+            requested[0] = True
+
+        group = TaskGroup([Task(update, 60)], clock=lambda: now[0], sleep=sleep,
+                          shutdown_requested=lambda: requested[0])
+        group.run()
+        update.assert_called_once()
+        self.assertEqual(group.pending, 0)
+
     def test_invalid_intervals(self):
         for interval in (0, -1, float("nan"), float("inf"), True):
             with self.subTest(interval=interval), self.assertRaises(ValueError):

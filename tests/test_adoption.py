@@ -117,3 +117,108 @@ class AdoptionTests(TestCase):
             with self.session("first") as journal:
                 self.start(journal).update()
                 self.assertEqual(journal.owned_legs("shares"), {("EQUITY", "SPY"): 4})
+
+    def test_transient_adoption_updates_next_snapshot_without_database(self):
+        from io import StringIO
+        from tradeplans.execution.runner import StrategyRunner
+        from tradeplans.execution.state import StdoutJournal
+        journal = StdoutJournal(StringIO())
+        service = AccountAdopter(self.plan, journal, 'account', instance_id='test', definition_hash='hash')
+        runner = StrategyRunner(self.plan, journal=journal, adopter=service, observations=service.snapshot)
+        runner.initialize_execution(instance_id='test', definition_hash='hash')
+        self.assertEqual(service.snapshot()['positions.shares.quantity'], 0)
+        runner.update()
+        self.assertEqual(runner.active_step_key, 'manage')
+        self.assertEqual(service.snapshot()['positions.shares.quantity'], 1)
+        runner.update()
+        self.assertEqual(runner.active_step_key, 'manage')
+        fresh = AccountAdopter(self.plan, StdoutJournal(StringIO()), 'account', instance_id='other', definition_hash='hash')
+        self.assertEqual(fresh.snapshot()['positions.shares.quantity'], 0)
+        with patch('tradeplans.execution.adoption.api.get_positions', return_value=[{'securitiesAccount': {'positions': []}}]):
+            with self.assertRaisesRegex(JournalError, 'differ'):
+                service.snapshot()
+
+    def test_abandon_releases_claim_and_preserves_history(self):
+        from tradeplans.execution.state import StrategyEvent
+        from tradeplans.store.instances import list_instances
+        with self.session("first") as journal:
+            self.start(journal).update()
+            original = journal.events()
+            event = journal.abandon(reason="Replace plan")
+            self.assertEqual(event.kind, EventKind.RUN_ABANDONED)
+            self.assertEqual(event.sequence, original[-1].sequence + 1)
+            self.assertEqual(event.data["released_legs"], [
+                {"target": "shares", "asset_type": "EQUITY", "symbol": "SPY", "quantity": 1}])
+            self.assertEqual(journal.events()[:-1], original)
+            self.assertEqual(journal.owned_legs("shares"), {})
+            self.assertEqual(journal.account_owned_legs(), {})
+            with self.assertRaisesRegex(JournalError, "already abandoned"):
+                journal.abandon()
+            with self.assertRaisesRegex(JournalError, "permanently abandoned"):
+                journal.recover("first")
+            with self.assertRaisesRegex(JournalError, "permanently abandoned"):
+                journal.append(StrategyEvent(kind=EventKind.RUN_SUSPENDED,
+                    instance_id="first", definition_hash="hash", step_key="manage"))
+        self.assertEqual(list_instances(path=self.path)[0].status, "Abandoned")
+        with self.session("second") as journal:
+            self.start(journal).update()
+            self.assertEqual(journal.owned_legs("shares"), {("EQUITY", "SPY"): 1})
+
+    def test_abandon_suspended_failed_adoption(self):
+        with self.session("first") as journal:
+            self.start(journal).update()
+        with self.session("second") as journal:
+            with self.assertRaisesRegex(JournalError, "Insufficient"):
+                self.start(journal).update()
+            self.assertEqual(journal.abandon().data["released_legs"], [])
+            self.assertEqual(journal.account_owned_legs(), {("EQUITY", "SPY"): 1})
+
+    def test_abandon_rejects_unresolved_reservation(self):
+        from tradeplans.execution.state import StrategyEvent
+        with self.session("first") as journal:
+            self.start(journal).update()
+            journal.reserve_order(StrategyEvent(kind=EventKind.ACTION_RESERVED,
+                instance_id="first", definition_hash="hash", step_key="manage",
+                action_path="manage/rule[0]/action[0]", invocation_id="pending",
+                data={"action": "CLOSE", "target": "shares", "payload": {
+                    "orderLegCollection": [{"instruction": "SELL", "quantity": 1,
+                        "instrument": {"assetType": "EQUITY", "symbol": "SPY"}}]}}))
+            before = journal.events()
+            with self.assertRaisesRegex(JournalError, "unresolved"):
+                journal.abandon()
+            self.assertEqual(journal.events(), before)
+            self.assertEqual(journal.owned_legs("shares"), {("EQUITY", "SPY"): 1})
+
+    def test_abandon_cli_requires_lock_and_uses_pinned_definition(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        from tradeplans.cli.main import main
+        from tradeplans.store import database
+        with (patch.object(database, "default_db_path", return_value=self.path),
+              patch("tradeplans.conf.ensure_config_file"),
+              patch("tradeplans.brokers.schwab.api.account_numbers", return_value="account"),
+              patch("tradeplans.brokers.schwab.transport.SchwabHTTPTransport") as transport,
+              redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as errors):
+            with self.session("first") as journal:
+                self.start(journal).update()
+                self.assertEqual(main(["strategy", "abandon", "first"]), 1)
+                self.assertIn("Another execution session", errors.getvalue())
+            self.assertEqual(main(["strategy", "abandon", "first", "--reason", "Replace"]), 0)
+            self.assertIn('"status": "Abandoned"', out.getvalue())
+            transport.assert_not_called()
+
+    def test_etf_holdings_and_conflicting_orders_use_canonical_identity(self):
+        instrument = {"assetType": "COLLECTIVE_INVESTMENT", "type": "EXCHANGE_TRADED_FUND",
+                      "symbol": "SPY"}
+        with patch("tradeplans.execution.adoption.api.get_positions", return_value=[
+                {"securitiesAccount": {"positions": [{"instrument": instrument,
+                    "longQuantity": 1.0, "shortQuantity": 0.0}]}}]):
+            with self.session("etf") as journal:
+                runner = self.start(journal)
+                runner.update()
+                self.assertEqual(journal.owned_legs("shares"), {("EQUITY", "SPY"): 1})
+                self.assertEqual(runner.adopter.snapshot()["positions.shares.quantity"], 1)
+                with patch("tradeplans.execution.adoption.api.get_account_orders", return_value=[
+                        {"status": "WORKING", "orderLegCollection": [{"instrument": instrument}]}]):
+                    with self.assertRaisesRegex(JournalError, "Conflicting"):
+                        runner.adopter.check_orders()

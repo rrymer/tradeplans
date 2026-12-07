@@ -54,3 +54,8 @@ the same transaction; errors roll back both DDL and the version. Never
 downgrade an unknown future version. Test migration against a realistic
 prior-version database and ensure packaged SQL resources are available.
 The validator recognizes the supported version 1 and 2 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
+
+
+### Follow the execution journal
+
+`tradeplans db tail [INSTANCE_ID] -f` follows committed events. Omit the instance ID to watch all instances, including new activations after monitoring begins. The default shows the most recent 20 events before following; `-n 0 -f` starts at the current end of the journal. The database must already exist. Global output includes `journal_cursor` (SQLite insertion rowid) alongside the original instance ID and per-instance sequence. This cursor is valid only for the current append-only database; stop and restart the reader before replacing, restoring or vacuuming that database. Tailing is read-only and does not acquire the execution lock.

@@ -80,6 +80,44 @@ class LinkedRecoveryTests(TestCase):
         self.transport.cancel_order.assert_not_called()
         self.transport.get_order.assert_called_once_with(42)
 
+    def test_shutdown_during_submission_preserves_link_and_recovery(self):
+        requested = False
+
+        def place_order(payload):
+            nonlocal requested
+            requested = True  # SIGINT handler only sets this flag.
+            return 42
+
+        self.transport.place_order.side_effect = place_order
+        with self.session() as journal:
+            def builder(instruction, event_journal, identity):
+                return SchwabOrder(instruction, journal=event_journal, context=identity,
+                                   transport=self.transport, ownership=journal)
+
+            runner = StrategyRunnerStartup(journal, self.broker).start(
+                "instance", strategy=self.plan, definition_hash="hash",
+                event_journal=journal, order_builder=builder)
+            runner.shutdown_requested = lambda: requested
+            self.assertTrue(runner.update({}))
+            self.assertFalse(runner.suspended)
+            recovered = journal.recover("instance")
+            self.assertEqual(recovered.pending_order.order_id, 42)
+            self.assertEqual(recovered.incomplete_rule, ("start", 0))
+            self.assertEqual([e.kind for e in journal.events()][-2:],
+                             [EventKind.ACTION_RESERVED, EventKind.ORDER_LINKED])
+            runner._record(EventKind.RUN_SHUTDOWN_REQUESTED)
+            runner._record(EventKind.RUN_SHUTDOWN_COMPLETED)
+
+        self.transport.place_order.assert_called_once()
+        self.transport.get_order.assert_not_called()
+        self.transport.cancel_order.assert_not_called()
+        with self.session() as journal:
+            recovered = journal.recover("instance")
+            self.assertEqual(recovered.pending_order.order_id, 42)
+            self.assertEqual(recovered.incomplete_rule, ("start", 0))
+            runner = self.resume(journal)
+            self.assertEqual(runner.active_order.order_id, 42)
+
     def test_unlinked_reservation_refused(self):
         self.seed(linked=False)
         with self.session() as journal:
