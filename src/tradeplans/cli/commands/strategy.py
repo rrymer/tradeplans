@@ -298,12 +298,35 @@ def list_runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def abandon(args: argparse.Namespace) -> int:
+    """Explicit operator action; no plan file or broker write required."""
+    from tradeplans import conf
+    from tradeplans.brokers.schwab.api import account_numbers
+    from tradeplans.store.instances import list_instances, resolve_instance_id
+    from tradeplans.store.journal import SQLiteJournal, JournalError
+
+    instance_id = resolve_instance_id(args.instance_id)
+    summary = next(row for row in list_instances() if row.instance_id == instance_id)
+    conf.ensure_config_file()
+    try:
+        with SQLiteJournal(instance_id, summary.definition_hash, account_numbers()) as journal:
+            event = journal.abandon(reason=args.reason)
+    except JournalError as exc:
+        raise CommandError(str(exc)) from exc
+    print(json.dumps({"instance_id": instance_id, "status": "Abandoned",
+                      "released_legs": event.data["released_legs"]}, indent=2))
+    print("No broker orders canceled or positions liquidated.")
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     if args.strategy_command == "init":
         target = initialize_strategy(args.path)
         print(f"Created strategy definition: {target}")
         print("Edit the example values before use. No strategy instance activated.")
         return 0
+    if args.strategy_command == "abandon":
+        return abandon(args)
     if args.strategy_command == "run":
         if args.list_runs:
             return list_runs(args)

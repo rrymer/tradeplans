@@ -171,6 +171,38 @@ class SQLiteJournal(ReservationJournal):
                        (self.instance_id, self.definition_hash, self.account_key, entry_step))
             return self._append(db, event)
 
+    def _abandoned(self, db):
+        return db.execute("SELECT 1 FROM strategy_event WHERE instance_id=? AND kind=?",
+                          (self.instance_id, EventKind.RUN_ABANDONED.value)).fetchone() is not None
+
+    def abandon(self, *, reason: str = "Operator requested abandonment") -> StrategyEvent:
+        """Permanently retire an instance and release only its local ownership.
+
+        Requires the acquired execution lock and no unresolved broker invocation.
+        Preserve the historical rule/order/fill evidence, including incomplete
+        rules; never cancel orders or liquidate holdings. Release and event commit
+        in one transaction. Repeated abandonment is rejected.
+        """
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Abandonment reason required")
+        with self._transaction() as db:
+            instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is already abandoned")
+            if self._pending(db):
+                raise JournalError("Cannot abandon an instance with an unresolved broker order or reservation")
+            released = [dict(row) for row in db.execute(
+                """SELECT target,asset_type,symbol,quantity FROM strategy_owned_leg
+                   WHERE instance_id=? AND quantity<>0 ORDER BY target,asset_type,symbol""",
+                (self.instance_id,))]
+            event = StrategyEvent(kind=EventKind.RUN_ABANDONED,
+                instance_id=self.instance_id, definition_hash=self.definition_hash,
+                step_key=instance["active_step_key"],
+                data={"reason": reason, "released_legs": released})
+            db.execute("DELETE FROM strategy_owned_leg WHERE instance_id=?", (self.instance_id,))
+            db.execute("UPDATE strategy_instance SET suspended=1 WHERE instance_id=?", (self.instance_id,))
+            return self._append(db, event)
+
     def _pending(self, db):
         return db.execute("SELECT * FROM action_invocation WHERE instance_id=? AND resolved=0",
                           (self.instance_id,)).fetchone()
@@ -384,10 +416,12 @@ class SQLiteJournal(ReservationJournal):
 
     def append(self, event: StrategyEvent) -> StrategyEvent:
         self._check_event(event)
-        if event.kind in (EventKind.ACTION_RESERVED, EventKind.PLAN_VERSION_ACTIVATED):
-            raise JournalError("Use the explicit reservation or activation boundary")
+        if event.kind in (EventKind.ACTION_RESERVED, EventKind.PLAN_VERSION_ACTIVATED, EventKind.RUN_ABANDONED):
+            raise JournalError("Use the explicit reservation, activation or abandonment boundary")
         with self._transaction() as db:
             instance = self._instance(db)
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
             if event.kind in _ORDER_EVENTS:
                 row = self._match(db, event)
                 if event.kind is EventKind.ORDER_LINKED:
@@ -451,6 +485,8 @@ class SQLiteJournal(ReservationJournal):
             unresolved = tuple(r[0] for r in db.execute(
                 "SELECT invocation_id FROM action_invocation WHERE instance_id=? AND resolved=0",
                 (instance_id,)))
+            if self._abandoned(db):
+                raise JournalError("Instance is permanently abandoned")
             if instance["suspended"]:
                 raise JournalError("Instance is durably suspended")
             rules = self._rule_state(db)

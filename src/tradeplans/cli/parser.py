@@ -186,6 +186,10 @@ def build_parser() -> argparse.ArgumentParser:
     scaffold = strategy_commands.add_parser("init", help="Create a validated starter YAML definition")
     scaffold.add_argument("path", help="New .yaml or .yml file (never overwritten)")
 
+    abandon = strategy_commands.add_parser("abandon", help="Permanently retire an instance and release local ownership without broker orders")
+    abandon.add_argument("instance_id", help="Persisted instance ID or unique prefix")
+    abandon.add_argument("--reason", default="Operator requested abandonment", help="Reason recorded in the journal")
+
     strategy_run = strategy_commands.add_parser("run", help="Observe live decisions, simulate fills, or explicitly submit orders")
     strategy_run.add_argument("path", nargs="?", help="Strategy YAML file")
     strategy_run.add_argument("--plan", dest="plan_path", help="Strategy YAML file for execution or filtering --list")

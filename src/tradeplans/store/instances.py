@@ -46,6 +46,8 @@ def _read(path):
                 (SELECT kind FROM strategy_event e WHERE e.instance_id=i.instance_id
                  AND e.kind IN ('RULE_INVOKED','RULE_COMPLETED')
                  ORDER BY sequence DESC LIMIT 1) AS last_rule,
+                EXISTS(SELECT 1 FROM strategy_event e WHERE e.instance_id=i.instance_id
+                       AND e.kind='RUN_ABANDONED') AS abandoned,
                 EXISTS(SELECT 1 FROM action_invocation a WHERE a.instance_id=i.instance_id
                        AND a.resolved=0) AS pending,
                 EXISTS(SELECT 1 FROM strategy_owned_leg l WHERE l.instance_id=i.instance_id
@@ -94,7 +96,9 @@ def list_instances(*, plan_path=None, path=None):
             continue
         if same_definition and plan_id is None:
             plan_id = plan_id_filter
-        if row["suspended"]:
+        if row["abandoned"]:
+            status = "Abandoned"
+        elif row["suspended"]:
             status = "Suspended"
         elif row["pending"] or row["last_rule"] == "RULE_INVOKED":
             status = "Interrupted"
@@ -112,5 +116,5 @@ def list_instances(*, plan_path=None, path=None):
             row["instance_id"], _prefix(row["instance_id"], ids), plan_id,
             row["definition_hash"], row["active_step_key"], status, activity))
     summaries.sort(key=lambda row: (row.last_activity or "", row.instance_id), reverse=True)
-    summaries.sort(key=lambda row: row.status == "Completed")
+    summaries.sort(key=lambda row: row.status in ("Completed", "Abandoned"))
     return summaries
