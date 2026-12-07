@@ -223,6 +223,10 @@ def run_live(args):
                 return SchwabOrder(instruction, journal=event_journal,
                                    context=identity, transport=transport, ownership=journal)
 
+            if getattr(args, "force", False):
+                if not args.resume:
+                    raise CommandError("--force requires --resume and --submit")
+                journal.force_resume(plan, definition_hash=digest, reconciler=service)
             runner = method(instance, strategy=plan, definition_hash=digest,
                             event_journal=journal, observations=service.snapshot,
                             adopter=service, order_builder=builder)

@@ -85,6 +85,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.path is not None and args.plan_path is not None:
                 if Path(args.path).expanduser().resolve() != Path(args.plan_path).expanduser().resolve():
                     raise CommandError("Conflicting strategy YAML paths")
+            if args.force and (not args.resume or not args.submit or args.list_runs):
+                raise CommandError("--force requires --resume and --submit")
             if args.list_runs:
                 args.plan_path = args.plan_path or args.path
                 return strategy.list_runs(args)

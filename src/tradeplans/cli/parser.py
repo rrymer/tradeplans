@@ -199,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     selection = strategy_run.add_mutually_exclusive_group()
     selection.add_argument("--list", dest="list_runs", action="store_true", help="List persisted strategy instances, unfinished first")
     selection.add_argument("--resume", metavar="INSTANCE_ID", help="Resume a durable instance (requires --submit)")
+    strategy_run.add_argument("--force", action="store_true", help="Explicitly resume a reconciled suspended instance (requires --resume and --submit)")
     strategy_run.add_argument("--interval", type=float, default=5.0, help="Seconds between updates (default: 5)")
     strategy_run.add_argument("--once", action="store_true", help="Perform a single update")
     strategy_run.add_argument("--dashboard", action="store_true", help="Display account dashboard alongside strategy updates")

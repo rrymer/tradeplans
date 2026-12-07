@@ -253,6 +253,70 @@ class JournalTests(unittest.TestCase):
         transport.place_order.assert_not_called()
         transport.cancel_order.assert_not_called()
 
+    def test_force_resume_filled_trade_atomic_advance(self):
+        from unittest.mock import Mock
+        from tradeplans.strategy.loader import YamlDocumentLoader
+        plan = YamlDocumentLoader().load("""strategy:
+  id: test
+  name: test
+  positions:
+    shares: {type: EQUITY, symbol: IBIT}
+  entry: entry
+  steps:
+    entry:
+      destination: done
+      rules:
+        - repeat: ONCE
+          when: {op: "*"}
+          actions:
+            - {action: LOG, message: "entry"}
+            - {action: BUY, target: shares, sizing: 1, on_failure: suspend, order: {type: LIMIT, tif: GTC, limit_price: 26.84}}
+            - {action: ADVANCE}
+    done:
+      rules: []
+""")
+        path = "entry/rule[0]/action[1]"
+        broker = Mock()
+        broker.reconcile.return_value = ()
+        transport = Mock(_account_hash="account")
+        transport.get_order.return_value = self.etf_fill()
+        with self.journal:
+            self.journal.activate("entry")
+            self.journal.append(StrategyEvent(kind=EventKind.RULE_INVOKED,
+                instance_id="instance", definition_hash="hash", step_key="entry",
+                data={"rule_index": 0, "repeat": "ONCE"}))
+            self.journal.reserve_order(replace(self.event(EventKind.ACTION_RESERVED,
+                action="BUY", target="shares", order_id=None, payload={
+                    "orderLegCollection": [{"instruction": "BUY", "quantity": 1,
+                    "instrument": {"assetType": "EQUITY", "symbol": "IBIT"}}]}), action_path=path))
+            self.journal.append(replace(self.event(EventKind.ORDER_LINKED, order_id=42), action_path=path))
+            self.journal.append(replace(self.event(EventKind.RUN_SUSPENDED, reason="read failed"), action_path=path))
+            with self.assertRaisesRegex(JournalError, "unresolved"):
+                self.journal.force_resume(plan, definition_hash="hash", reconciler=broker)
+            self.journal.reconcile_order(transport)
+            before = self.journal.events()
+            with self.assertRaisesRegex(JournalError, "definition differs"):
+                self.journal.force_resume(plan, definition_hash="other", reconciler=broker)
+            broker.reconcile.return_value = ("holdings differ",)
+            with self.assertRaisesRegex(JournalError, "holdings differ"):
+                self.journal.force_resume(plan, definition_hash="hash", reconciler=broker)
+            self.assertEqual(self.journal.events(), before)
+            broker.reconcile.return_value = ()
+            self.journal.force_resume(plan, definition_hash="hash", reconciler=broker)
+            self.assertEqual([e.kind for e in self.journal.events()[-3:]],
+                [EventKind.RUN_RESUMED, EventKind.STEP_ADVANCED, EventKind.RULE_COMPLETED])
+            self.assertEqual(self.journal.events()[-2].action_path, "entry/rule[0]/action[2]")
+            self.assertEqual(self.journal.owned_legs("shares"), {("EQUITY", "IBIT"): 1})
+            with self.assertRaises(JournalError):
+                self.journal.force_resume(plan, definition_hash="hash", reconciler=broker)
+        with self.session() as journal:
+            recovered = journal.recover("instance")
+            self.assertEqual(recovered.active_step_key, "done")
+            self.assertIsNone(recovered.incomplete_rule)
+            self.assertEqual(recovered.unresolved_invocations, ())
+        transport.place_order.assert_not_called()
+        transport.cancel_order.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

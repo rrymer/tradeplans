@@ -90,6 +90,12 @@ class StrategyRunTests(unittest.TestCase):
             main(["strategy", "run", "plan.yaml", "--dry-run", "--submit"])
         self.assertEqual(exc.exception.code, 2)
 
+    def test_force_requires_resume_and_submit(self):
+        for args in (["--force"], ["--submit", "--force"], ["--resume", "instance", "--force"], ["--list", "--force"]):
+            with self.subTest(args=args), redirect_stderr(StringIO()) as errors:
+                self.assertEqual(main(["strategy", "run", *args]), 1)
+                self.assertIn("--force requires --resume and --submit", errors.getvalue())
+
     def test_resume_requires_submit(self):
         with (patch("tradeplans.conf.ensure_config_file") as config,
               redirect_stderr(StringIO()) as errors):
