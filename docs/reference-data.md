@@ -1,6 +1,6 @@
 # Reference data (issue #23, phase 1)
 
-The package is `tradeplans.universes`. Imports have no network or database side effects.
+The module is `tradeplans.analytics.symbols`. Imports have no network or database side effects.
 The transport and parsers are independent of Schwab, CLI and SQLite.
 
 ## Source status
@@ -22,8 +22,8 @@ automatic retrieval, redistribution or production bootstrap until those checks a
 The test fixtures are synthetic and contain no provider data.
 
 ```python
-from tradeplans.universes.nasdaq import fetch_directories
-from tradeplans.universes.occ import fetch_listed_products
+from tradeplans.analytics.symbols import fetch_directories
+from tradeplans.analytics.symbols import fetch_listed_products
 from datetime import date
 
 # Explicit network calls only, subject to applicable provider terms.

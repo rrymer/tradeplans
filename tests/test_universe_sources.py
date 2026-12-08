@@ -4,9 +4,9 @@ from datetime import date, datetime, timezone
 from unittest.mock import Mock
 import requests
 
-from tradeplans.universes.sources import Download, SourceError, download
-from tradeplans.universes.nasdaq import parse_directory, fetch_directories
-from tradeplans.universes.occ import fetch_listed_products
+from tradeplans.analytics.symbols import Download, SourceError, download
+from tradeplans.analytics.symbols import parse_directory, fetch_directories
+from tradeplans.analytics.symbols import fetch_listed_products
 
 NASDAQ = ("Symbol|Security Name|Market Category|Test Issue|ETF\n"
           "ABC|Example Corp|Q|N|N\n"
