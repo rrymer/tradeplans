@@ -714,3 +714,32 @@ The option loader in live mode requires exact Schwab chain metadata; missing or 
 ### Terminal dashboard
 
 `tradeplans dashboard` displays positions and funds every configured `POSITION_POLL_SECONDS` (15 seconds by default). Use `--once`, `--interval`, `--include-ids`, `--technicals`, or `--in-place` to customize it. `tradeplans strategy run plan.yaml --dashboard` attaches the same dashboard to a diagnostic strategy run, with a separate `--dashboard-interval`. The companion stops when the strategy finishes and does not clear strategy output.
+
+
+### Isolated development and UAT environments
+
+Select an environment directory before invoking either CLI or importing TradePlans:
+
+```bash
+export TRADEPLANS_ENV_DIR="$PWD/.test"
+uv run tradeplans init
+uv run tradeplans db status
+```
+
+The directory supplies the default config.yaml, positions.sqlite3 and backups/
+paths. A missing configuration is created on explicit initialization, not
+import. Existing files are never overwritten. An explicitly selected environment
+can initialize an empty database even if a legacy production database exists.
+Without overrides the historical defaults and legacy protection remain unchanged.
+
+Precedence: explicit TRADEPLANS_DB_PATH and TRADEPLANS_DB_BACKUP_DIR override
+YAML, which overrides the environment-directory defaults. TRADEPLANS_CONFIG_PATH
+independently selects the YAML file. Set absolute paths to avoid working-directory
+ambiguity; paths expand ~. Restart processes after changing configuration.
+Inspect db status before migration. An existing environment YAML can intentionally
+point to a database outside its environment directory.
+
+**Local isolation is not broker isolation.** Keychain credentials and Schwab
+accounts are unchanged unless separately configured; --submit can still place
+real orders. Do not use live execution for development testing. For different
+credentials, configure SCHWAB_KEYCHAIN_ACCOUNT or KEYCHAIN_ACCOUNT separately.

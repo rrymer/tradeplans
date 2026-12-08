@@ -123,7 +123,8 @@ def _check_version(db: sqlite3.Connection) -> int:
 
 def _guard_missing(path: Path) -> None:
     legacy = legacy_db_path()
-    if not path.exists() and legacy != path and legacy.exists():
+    if (not conf.ISOLATED_ENVIRONMENT and not path.exists()
+            and legacy != path and legacy.exists()):
         raise DatabaseError(
             f"Legacy database exists at {legacy}. Stop running CLI processes, "
             f"then use tradeplans db backup '{path}' --source '{legacy}' "
