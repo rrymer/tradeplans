@@ -10,14 +10,32 @@ from tradeplans.store.journal import JournalError, _integer
 from tradeplans.strategy.core import EquityPosition, OptionsPosition, LegSide
 
 
-def position_key(position):
-    """Initial adoption scope: one long option or equity, exact symbol."""
+def position_legs(position):
+    """Map each exact instrument to its signed quantity per strategy unit."""
     if isinstance(position, EquityPosition):
-        return ("EQUITY", position.symbol.name)
-    if (isinstance(position, OptionsPosition) and len(position.legs) == 1
-            and position.legs[0].side is LegSide.BUY and position.legs[0].ratio == 1):
-        return ("OPTION", position.legs[0].contract.name)
-    raise JournalError("Adoption mode supports equity and single long option positions only")
+        return {("EQUITY", position.symbol.name): 1}
+    if isinstance(position, OptionsPosition):
+        legs = {("OPTION", leg.contract.name):
+                leg.ratio if leg.side is LegSide.BUY else -leg.ratio
+                for leg in position.legs}
+        if len(legs) != len(position.legs):
+            raise JournalError("Duplicate option instruments in adoption position")
+        return legs
+    raise JournalError("Unsupported adoption position")
+
+
+def position_units(legs, quantities, *, exact=False):
+    """Count complete directional units; owned quantities must balance exactly."""
+    if not any(quantities.values()):
+        return 0
+    if next(iter(legs))[0] == "EQUITY":
+        return quantities.get(next(iter(legs)), 0)
+    units = min(max(0, quantities.get(key, 0) // ratio)
+                for key, ratio in legs.items())
+    if exact and (set(quantities) - set(legs) or any(
+            quantities.get(key, 0) != units * ratio for key, ratio in legs.items())):
+        raise JournalError("Owned option legs are not a balanced spread")
+    return units
 
 
 class AccountAdopter:
@@ -33,9 +51,11 @@ class AccountAdopter:
         self._transient_owned = {}
         self._transient_paths = set()
         self.strategy, self.journal, self.account_hash = strategy, journal, account_hash
-        self.keys = {alias: position_key(position) for alias, position in strategy.positions.items()}
-        if not journal.durable and len(set(self.keys.values())) != len(self.keys):
-            raise JournalError("Diagnostic position aliases must identify distinct instruments")
+        self.keys = {alias: position_legs(position) for alias, position in strategy.positions.items()}
+        keys = [key for legs in self.keys.values() for key in legs]
+        if len(set(keys)) != len(keys):
+            raise JournalError("Position aliases must identify distinct instruments")
+        self.instrument_keys = set(keys)
 
     def holdings(self):
         accounts = api.get_positions(account_hash=self.account_hash)
@@ -48,7 +68,7 @@ class AccountAdopter:
         for row in positions:
             instrument = row["instrument"]
             key = instrument_key(instrument)
-            if key not in self.keys.values():
+            if key not in self.instrument_keys:
                 continue
             long = _integer(row.get("longQuantity"))
             short = _integer(row.get("shortQuantity"))
@@ -77,7 +97,7 @@ class AccountAdopter:
                 raise JournalError("Unknown outstanding order structure")
             for leg in legs:
                 instrument = leg["instrument"]
-                if instrument_key(instrument) in self.keys.values():
+                if instrument_key(instrument) in self.instrument_keys:
                     raise JournalError("Conflicting outstanding account order")
             for child in children:
                 check(child)
@@ -86,9 +106,10 @@ class AccountAdopter:
 
     def verify_claims(self, holdings):
         claims = (self.journal.account_owned_legs() if self.journal.durable else
-                  {self.keys[alias]: qty for alias, qty in self._transient_owned.items()})
+                  {key: qty * ratio for alias, qty in self._transient_owned.items()
+                   for key, ratio in self.keys[alias].items()})
         for key, quantity in claims.items():
-            if key not in self.keys.values():
+            if key not in self.instrument_keys:
                 continue
             actual = holdings.get(key, 0)
             if actual * quantity <= 0 or abs(actual) < abs(quantity):
@@ -104,18 +125,26 @@ class AccountAdopter:
             return (str(exc),)
         return ()
 
+    def owned_quantities(self):
+        if not self.journal.durable:
+            return dict(self._transient_owned)
+        return {alias: position_units(legs, self.journal.owned_legs(alias), exact=True)
+                for alias, legs in self.keys.items()}
+
     def snapshot(self):
         self.check_orders()
         holdings = self.holdings()
         self.verify_claims(holdings)
-        owned = ({alias: self.journal.owned_legs(alias).get(key, 0)
-                  for alias, key in self.keys.items()} if self.journal.durable else
-                 dict(self._transient_owned))
-        account = {alias: holdings.get(key, 0) for alias, key in self.keys.items()}
+        owned = self.owned_quantities()
+        account = {alias: position_units(legs, {key: holdings.get(key, 0) for key in legs})
+                   for alias, legs in self.keys.items()}
         return schwab_snapshot(self.strategy, simulated_positions=owned, account_positions=account)
 
     def adopt(self, action, step, action_path, invocation_id, *, quantity):
-        key = self.keys[action.target]
+        legs = self.keys[action.target]
+        if type(quantity) is not int or quantity <= 0:
+            raise JournalError("Invalid adoption quantity")
+        requested = {key: quantity * ratio for key, ratio in legs.items()}
         self.check_orders()
         holdings = self.holdings()
         self.verify_claims(holdings)
@@ -123,14 +152,16 @@ class AccountAdopter:
             instance_id=self.instance_id, definition_hash=self.definition_hash,
             step_key=step, action_path=action_path, invocation_id=invocation_id,
             data={"target": action.target, "legs": [
-                {"asset_type": key[0], "symbol": key[1], "quantity": quantity}],
-                "observed_quantity": holdings.get(key, 0)})
+                {"asset_type": key[0], "symbol": key[1], "quantity": qty}
+                for key, qty in sorted(requested.items())],
+                "observed_quantity": position_units(legs, {key: holdings.get(key, 0) for key in legs})})
         if self.journal.durable:
-            self.journal.adopt_position(event, holdings=holdings, requested={key: quantity})
+            self.journal.adopt_position(event, holdings=holdings, requested=requested)
         else:
             if action.target in self._transient_owned or action_path in self._transient_paths:
                 raise JournalError("Target already adopted")
-            if type(quantity) is not int or quantity <= 0 or holdings.get(key, 0) < quantity:
+            if any(holdings.get(key, 0) * qty <= 0 or abs(holdings.get(key, 0)) < abs(qty)
+                   for key, qty in requested.items()):
                 raise JournalError("Insufficient account holdings for diagnostic adoption")
             # Local hypothetical attribution, not an exclusive account claim.
             from dataclasses import replace
