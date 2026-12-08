@@ -209,8 +209,6 @@ def run_live(args):
     try:
         with SQLiteJournal(instance, digest, account) as journal:
             service = AccountAdopter(plan, journal, account)
-            if len(set(service.keys.values())) != len(service.keys):
-                raise CommandError("Live position aliases must identify distinct instruments")
             startup = StrategyRunnerStartup(journal, service)
             method = startup.resume if args.resume else startup.start
             transport = SchwabHTTPTransport(account)
@@ -236,8 +234,7 @@ def run_live(args):
                 if runner.suspended:
                     raise CommandError(runner.suspend_reason)
                 print(json.dumps({"instance_id": instance, "step": runner.active_step_key,
-                                  "owned": {alias: journal.owned_legs(alias).get(key, 0)
-                                            for alias, key in service.keys.items()}}), flush=True)
+                                  "owned": service.owned_quantities()}), flush=True)
                 return done or args.once or runner.get_step().is_terminal
             def request_shutdown(signum, frame):
                 # No I/O, cancellation, exception or journal call from the
