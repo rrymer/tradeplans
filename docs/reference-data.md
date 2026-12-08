@@ -1,0 +1,37 @@
+# Reference data (issue #23, phase 1)
+
+The package is `tradeplans.universes`. Imports have no network or database side effects.
+The transport and parsers are independent of Schwab, CLI and SQLite.
+
+## Source status
+
+- Nasdaq Trader: documented symbol directory formats at https://www.nasdaqtrader.com/Trader.aspx?id=SymbolDirDefs .
+  HTTPS files under https://www.nasdaqtrader.com/dynamic/SymDir/ .
+  Fetch both listing files and exclude test issues. Preserve punctuation and exchange codes;
+  symbols are not yet canonical broker identifiers. Timestamp is file creation time, not trade date.
+  Public listing lookup terms are described at https://www.nasdaqtrader.com/Trader.aspx?id=symbollookup .
+- OCC: documented batch endpoint at https://www.theocc.com/specialpages/batch-processing-changes .
+  Explicit report date and raw XML download only. Do not treat raw response as validated membership.
+- Cboe weekly options: https://www.cboe.com/markets/us/options/symbol-directory/weeklys-options .
+  Exchange-specific coverage; download schema and terms still require verification.
+- iShares holdings: https://www.ishares.com/us/products/239726/ishares-core-s-and-p-500-etf-ivv .
+  ETF holdings are proxies, not authoritative index memberships; verify terms and coverage before implementation.
+
+Live downloads and applicable data-use terms have not been fully verified. Do not enable
+automatic retrieval, redistribution or production bootstrap until those checks are complete.
+The test fixtures are synthetic and contain no provider data.
+
+```python
+from tradeplans.universes.nasdaq import fetch_directories
+from tradeplans.universes.occ import fetch_listed_products
+from datetime import date
+
+# Explicit network calls only, subject to applicable provider terms.
+nasdaq, other = fetch_directories()
+raw = fetch_listed_products(date(2026, 12, 7))
+```
+
+Next: validate actual OCC XML schema and coverage, establish symbol mapping,
+verify ETF and Cboe download permissions and formats, then implement the
+provider registry and persistent cache after #22. The directory footer is a
+structural completeness check, not proof that all listings are present.
