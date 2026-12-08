@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import requests
 
 from tradeplans.analytics.symbols import Download, SourceError, download
-from tradeplans.analytics.symbols import parse_directory, fetch_directories
+from tradeplans.analytics.symbols import parse_directory, fetch_directories, fetch_listings
 from tradeplans.analytics.symbols import fetch_listed_products
 
 NASDAQ = ("Symbol|Security Name|Market Category|Test Issue|ETF\n"
@@ -29,6 +29,27 @@ class ReferenceSourcesTests(unittest.TestCase):
         self.assertEqual(nasdaq.as_of.date(), date(2026, 12, 8))
         self.assertTrue(other.listings[0].etf)
         self.assertEqual(other.listings[0].provider_symbol, "ABC.A")
+
+    def test_listing_dataframes(self):
+        import pandas as pd
+        fetch = Mock(side_effect=[doc(NASDAQ), doc(OTHER)])
+        nasdaq, other = fetch_directories(fetch=fetch)
+        frame = other.to_dataframe()
+        self.assertIsInstance(frame, pd.DataFrame)
+        self.assertEqual(list(frame.columns), ["symbol", "name", "exchange", "etf",
+                         "provider_symbol", "alternate_symbol", "source", "as_of"])
+        self.assertEqual(frame.loc[0, "symbol"], "ABC.A")
+        self.assertEqual(frame.loc[0, "exchange"], "N")
+        self.assertEqual(frame.loc[0, "as_of"], pd.Timestamp(other.as_of))
+        self.assertEqual(frame["etf"].dtype, bool)
+        frame.loc[0, "symbol"] = "changed"
+        self.assertEqual(other.to_dataframe().loc[0, "symbol"], "ABC.A")
+        self.assertEqual(fetch.call_count, 2)
+        combined = fetch_listings(fetch=Mock(side_effect=[doc(NASDAQ), doc(OTHER)]))
+        self.assertEqual(combined["symbol"].tolist(), ["ABC", "ABC.A"])
+        self.assertEqual(combined["exchange"].tolist(), ["NASDAQ", "N"])
+        self.assertEqual(combined.index.tolist(), [0, 1])
+        self.assertEqual(combined[combined["etf"]]["symbol"].tolist(), ["ABC.A"])
 
     def test_incomplete_and_empty_directories_rejected(self):
         for value in (NASDAQ.split("File Creation")[0],

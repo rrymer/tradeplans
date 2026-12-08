@@ -35,3 +35,22 @@ Next: validate actual OCC XML schema and coverage, establish symbol mapping,
 verify ETF and Cboe download permissions and formats, then implement the
 provider registry and persistent cache after #22. The directory footer is a
 structural completeness check, not proof that all listings are present.
+
+
+## Pandas access
+
+```python
+from tradeplans.analytics.symbols import fetch_directories, fetch_listings
+
+nasdaq, other = fetch_directories()
+nasdaq_df = nasdaq.to_dataframe()
+nyse_df = other.to_dataframe().query("exchange == 'N'")
+
+# Alternatively, download both files and return a combined table directly.
+listed = fetch_listings()
+etfs = listed[listed["etf"]]
+```
+
+Each row includes the six Listing fields plus source and timezone-aware as_of.
+Exchange codes and original symbols are preserved. Conversion of a Directory
+is in-memory only; fetch_listings downloads both files. No database writes.

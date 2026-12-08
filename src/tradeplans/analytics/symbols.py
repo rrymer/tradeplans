@@ -1,10 +1,11 @@
 """Read-only security symbol directory and reference-data helpers."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 import csv
 from datetime import date, datetime, timezone
 from io import StringIO
 from zoneinfo import ZoneInfo
 from typing import Callable
+import pandas as pd
 import requests
 
 
@@ -68,6 +69,17 @@ class Directory:
     as_of: datetime
     listings: tuple[Listing, ...]
 
+    def to_dataframe(self) -> pd.DataFrame:
+        """Return a fresh table of listings with row-level source provenance."""
+        frame = pd.DataFrame.from_records(
+            (asdict(item) for item in self.listings),
+            columns=[field.name for field in fields(Listing)],
+        )
+        frame["etf"] = frame["etf"].astype(bool)
+        frame["source"] = self.download.source
+        frame["as_of"] = self.as_of
+        return frame
+
 
 def parse_directory(document: Download, filename: str) -> Directory:
     """Require the documented header, complete records and timestamp footer."""
@@ -125,6 +137,13 @@ def fetch_directories(*, fetch=download) -> tuple[Directory, Directory]:
     """Return both listing files or raise; no partial result is published."""
     return tuple(parse_directory(fetch("Nasdaq Trader", BASE_URL + name), name)
                  for name in FILES)
+
+
+def fetch_listings(*, fetch=download) -> pd.DataFrame:
+    """Fetch both US listing directories and return one table; preserve source codes."""
+    directories = fetch_directories(fetch=fetch)
+    return pd.concat([directory.to_dataframe() for directory in directories],
+                     ignore_index=True)
 
 
 # OCC listed products
