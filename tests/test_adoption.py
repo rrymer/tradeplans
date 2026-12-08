@@ -300,3 +300,35 @@ class SpreadAdoptionTests(TestCase):
                         {"instrument": {"assetType": "OPTION", "symbol": short}}]}]):
                 with self.assertRaisesRegex(JournalError, "Conflicting"):
                     service.snapshot()
+
+
+    def test_spread_pnl_is_attributed_to_owned_units(self):
+        short, long = self.spread()
+        from decimal import Decimal
+        from tradeplans.strategy.resolver import ContractResolver
+        from tests.test_contract_resolver import contract, NAME
+        source = PLAN.replace("shares: {type: EQUITY, symbol: SPY}", f"""shares:
+      type: OPTIONS
+      legs:
+        - {{symbol: "{short}", side: SELL}}
+        - {{symbol: "{long}", side: BUY}}""").replace(
+            "positions.shares.quantity}, 0", "positions.shares.pnl}, 999")
+        self.plan = YamlDocumentLoader(resolver=ContractResolver({
+            NAME: contract(), long: contract(name=long, strike=Decimal("5950"))
+        }.get)).load(source)
+        rows = [
+            {"instrument": {"assetType": "OPTION", "symbol": short},
+             "longQuantity": 0, "shortQuantity": 2, "averagePrice": 4, "marketValue": -600},
+            {"instrument": {"assetType": "OPTION", "symbol": long},
+             "longQuantity": 2, "shortQuantity": 0, "averagePrice": 2, "marketValue": 300},
+        ]
+        with patch("tradeplans.execution.adoption.api.get_positions", return_value=[
+                {"securitiesAccount": {"positions": rows}}]):
+            with self.session("pnl") as journal:
+                runner = self.start(journal)
+                self.assertEqual(runner.adopter.snapshot()["positions.shares.pnl"], 0)
+                runner.update()
+                self.assertEqual(runner.adopter.snapshot()["positions.shares.pnl"], 50)
+                rows[0].pop("averagePrice")
+                with self.assertRaisesRegex(JournalError, "P&L"):
+                    runner.adopter.snapshot()

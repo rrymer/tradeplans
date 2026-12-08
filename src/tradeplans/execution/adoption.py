@@ -1,6 +1,10 @@
 """Account-bound, read-only broker observations and explicit ownership adoption."""
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from math import isfinite
+
+from tradeplans.portfolio.metrics import unrealized_pnl
+from tradeplans.strategy.core import action_expressions
 
 from tradeplans.brokers.schwab import api
 from tradeplans.brokers.schwab.instruments import instrument_key
@@ -57,7 +61,7 @@ class AccountAdopter:
             raise JournalError("Position aliases must identify distinct instruments")
         self.instrument_keys = set(keys)
 
-    def holdings(self):
+    def holdings(self, *, rows=None):
         accounts = api.get_positions(account_hash=self.account_hash)
         if len(accounts) != 1:
             raise JournalError("Expected one account")
@@ -75,6 +79,8 @@ class AccountAdopter:
             if key in holdings or (long and short):
                 raise JournalError("Ambiguous account holding")
             holdings[key] = long - short
+            if rows is not None:
+                rows[key] = row
         return holdings
 
     def check_orders(self):
@@ -133,12 +139,45 @@ class AccountAdopter:
 
     def snapshot(self):
         self.check_orders()
-        holdings = self.holdings()
+        rows = {}
+        holdings = self.holdings(rows=rows)
         self.verify_claims(holdings)
         owned = self.owned_quantities()
         account = {alias: position_units(legs, {key: holdings.get(key, 0) for key in legs})
                    for alias, legs in self.keys.items()}
-        return schwab_snapshot(self.strategy, simulated_positions=owned, account_positions=account)
+        refs = {ref for step in self.strategy.steps.values() for rule in step.rules
+                for expr in (rule.condition, *(expr for action in rule.actions
+                                               for expr in action_expressions(action)))
+                for ref in expr.references()}
+        pnl = {}
+        for alias, legs in self.keys.items():
+            if f"positions.{alias}.pnl" not in refs:
+                continue
+            units = owned.get(alias, 0)
+            total = 0.0
+            if units:
+                for key, ratio in legs.items():
+                    actual = holdings.get(key, 0)
+                    quantity = units * ratio
+                    if actual * quantity <= 0 or abs(quantity) > abs(actual):
+                        raise JournalError(f"Cannot attribute P&L for {alias}: {key[1]}")
+                    row = rows[key]
+                    # Prefer resolved contract multiplier to the standard-option fallback.
+                    position = self.strategy.positions[alias]
+                    if isinstance(position, OptionsPosition):
+                        contract = next(leg.contract for leg in position.legs
+                                        if leg.contract.name == key[1])
+                        row = {**row, "instrument": {**row["instrument"],
+                               "multiplier": float(contract.multiplier)}}
+                    value = unrealized_pnl(row)
+                    if value is None or not isfinite(value):
+                        raise JournalError(f"Missing valid P&L inputs for {alias}: {key[1]}")
+                    total += value * (quantity / actual)
+            if not isfinite(total):
+                raise JournalError(f"Invalid aggregate P&L for {alias}")
+            pnl[alias] = total
+        return schwab_snapshot(self.strategy, simulated_positions=owned,
+                               account_positions=account, position_pnl=pnl)
 
     def adopt(self, action, step, action_path, invocation_id, *, quantity):
         legs = self.keys[action.target]

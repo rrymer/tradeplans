@@ -52,6 +52,7 @@ def observe_step(
 
 def schwab_snapshot(strategy: Strategy, *, simulated_positions: Mapping[str, int] | None = None,
                     account_positions: Mapping[str, int] | None = None,
+                    position_pnl: Mapping[str, float] | None = None,
                     read_account_positions: bool = False) -> dict[str, float | bool]:
     """Conservative read-only adapter for supported quote and equity holdings.
 
@@ -108,6 +109,15 @@ def schwab_snapshot(strategy: Strategy, *, simulated_positions: Mapping[str, int
             _, alias, attr = parts
             position = strategy.positions.get(alias)
             if simulated_positions is not None:
+                if position is not None and attr == "pnl":
+                    qty = simulated_positions.get(alias, 0)
+                    if qty == 0:
+                        result[ref] = 0.0
+                    elif position_pnl is not None and alias in position_pnl:
+                        result[ref] = position_pnl[alias]
+                    else:
+                        raise PlanConditionError(f"Position P&L unavailable: {ref}")
+                    continue
                 if position is None or attr not in ("quantity", "is_flat"):
                     raise PlanConditionError(f"Unsupported simulated position reference: {ref}")
                 qty = simulated_positions.get(alias, 0)
