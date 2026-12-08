@@ -11,7 +11,7 @@ import tempfile
 
 from tradeplans import conf
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class DatabaseError(RuntimeError):
@@ -78,9 +78,14 @@ def _validate_v1(db: sqlite3.Connection) -> None:
                 raise DatabaseError("Unexpected active_instrument predicate")
 
 
-def _validate_v2(db: sqlite3.Connection) -> None:
+def _migration_sql(filename: str) -> str:
+    return files("tradeplans.store").joinpath(
+        "schema", "migrations", filename).read_text(encoding="utf-8")
+
+
+def _validate_schema(db: sqlite3.Connection, sql: str) -> None:
     with closing(sqlite3.connect(":memory:")) as expected:
-        expected.executescript(schema_sql())
+        expected.executescript(sql)
         if _signature(db) != _signature(expected):
             raise DatabaseError("Unexpected database schema; refusing to modify it")
         # Compare all table columns, indexes, foreign keys and normalized DDL.
@@ -98,6 +103,15 @@ def _validate_v2(db: sqlite3.Connection) -> None:
             actual = db.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0]
             if normalize(actual) != normalize(ddl):
                 raise DatabaseError(f"Unexpected {name} definition")
+
+
+def _validate_v2(db: sqlite3.Connection) -> None:
+    _validate_schema(db, _migration_sql("001_initial.sql") + "\n"
+                     + _migration_sql("002_execution.sql"))
+
+
+def _validate_v3(db: sqlite3.Connection) -> None:
+    _validate_schema(db, schema_sql())
 
 
 def _check_version(db: sqlite3.Connection) -> int:
@@ -153,7 +167,19 @@ def _apply_migrations(db: sqlite3.Connection) -> int:
             if statement.strip():
                 raise DatabaseError("Incomplete migration SQL")
             db.execute("PRAGMA user_version=2")
-        _validate_v2(db)
+            version = 2
+        if version == 2:
+            _validate_v2(db)
+            statement = ""
+            for line in _migration_sql("003_watchlists.sql").splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise DatabaseError("Incomplete migration SQL")
+            db.execute("PRAGMA user_version=3")
+        _validate_v3(db)
         db.commit()
         return _version(db)
     except BaseException:
@@ -181,7 +207,7 @@ def initialize(path: str | Path | None = None) -> int:
             version = _check_version(db)
             if version != SCHEMA_VERSION:
                 raise DatabaseError("Database needs migration; run tradeplans db migrate")
-            _validate_v2(db)
+            _validate_v3(db)
             _configure_journal_mode(db)
             return version
     _guard_missing(target)
