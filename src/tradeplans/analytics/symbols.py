@@ -85,7 +85,8 @@ def parse_directory(document: Download, filename: str) -> Directory:
         header, *body, footer = rows
         if not required.issubset(header) or len(header) != len(set(header)):
             raise ValueError("invalid header")
-        if len(footer) != len(header) or any(footer[1:]):
+        # Nasdaq metadata trailers need not have the same width as data rows.
+        if not footer or any(field.strip() for field in footer[1:]):
             raise ValueError("invalid footer")
         prefix = "File Creation Time: "
         if not footer[0].startswith(prefix):

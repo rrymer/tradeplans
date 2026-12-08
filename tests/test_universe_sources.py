@@ -12,8 +12,8 @@ NASDAQ = ("Symbol|Security Name|Market Category|Test Issue|ETF\n"
           "ABC|Example Corp|Q|N|N\n"
           "TEST|Test issue|Q|Y|N\n"
           "File Creation Time: 1208202614:30||||\n")
-OTHER = ("ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Test Issue|NASDAQ Symbol\n"
-         "ABC.A|Example Fund|N|ABC.A|Y|N|ABC.A\n"
+OTHER = ("ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\n"
+         "ABC.A|Example Fund|N|ABC.A|Y|100|N|ABC.A\n"
          "File Creation Time: 1208202614:30||||||\n")
 
 
@@ -36,6 +36,17 @@ class ReferenceSourcesTests(unittest.TestCase):
                       NASDAQ.replace("ABC|Example Corp|Q|N|N", "ABC|Example Corp")):
             with self.subTest(value=value), self.assertRaises(SourceError):
                 parse_directory(doc(value), "nasdaqlisted.txt")
+
+    def test_footer_metadata_width_and_validation(self):
+        for suffix in ("", "||||||", "|||||||"):
+            with self.subTest(suffix=suffix):
+                value = OTHER.split("File Creation Time:")[0] + "File Creation Time: 1208202614:30" + suffix + "\n"
+                self.assertEqual(len(parse_directory(doc(value), "otherlisted.txt").listings), 1)
+        for value in (OTHER.replace("||||||", "|unexpected|"),
+                      OTHER.replace("1208202614:30", "invalid"),
+                      OTHER.replace("|Y|100|N|", "|Y|N|")):
+            with self.subTest(value=value), self.assertRaises(SourceError):
+                parse_directory(doc(value), "otherlisted.txt")
 
     def test_occ_explicit_date(self):
         fetch = Mock(return_value=doc("<products/>"))
