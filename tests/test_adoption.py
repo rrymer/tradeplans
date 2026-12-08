@@ -222,3 +222,81 @@ class AdoptionTests(TestCase):
                         {"status": "WORKING", "orderLegCollection": [{"instrument": instrument}]}]):
                     with self.assertRaisesRegex(JournalError, "Conflicting"):
                         runner.adopter.check_orders()
+
+
+class SpreadAdoptionTests(TestCase):
+    setUp = AdoptionTests.setUp
+    session = AdoptionTests.session
+    start = AdoptionTests.start
+    def spread(self, ratio=1):
+        from decimal import Decimal
+        from tradeplans.strategy.resolver import ContractResolver
+        from tests.test_contract_resolver import contract, NAME
+        other = "SPXW  261218P05950000"
+        source = PLAN.replace("shares: {type: EQUITY, symbol: SPY}", f"""shares:
+      type: OPTIONS
+      legs:
+        - {{symbol: "{NAME}", side: SELL, ratio: {ratio}}}
+        - {{symbol: "{other}", side: BUY}}""")
+        self.plan = YamlDocumentLoader(resolver=ContractResolver({
+            NAME: contract(), other: contract(name=other, strike=Decimal("5950"))
+        }.get)).load(source)
+        return NAME, other
+
+    def holdings_patch(self, short, long, short_qty=2, long_qty=2):
+        return patch("tradeplans.execution.adoption.api.get_positions", return_value=[
+            {"securitiesAccount": {"positions": [
+                {"instrument": {"assetType": "OPTION", "symbol": short},
+                 "longQuantity": 0, "shortQuantity": short_qty},
+                {"instrument": {"assetType": "OPTION", "symbol": long},
+                 "longQuantity": long_qty, "shortQuantity": 0}]}}])
+
+    def test_spread_adoption_and_recovery(self):
+        short, long = self.spread()
+        with self.holdings_patch(short, long):
+            with self.session("spread") as journal:
+                runner = self.start(journal)
+                self.assertEqual(runner.adopter.snapshot()["account.positions.shares.quantity"], 2)
+                runner.update()
+                self.assertEqual(journal.owned_legs("shares"), {
+                    ("OPTION", short): -1, ("OPTION", long): 1})
+            with self.session("spread") as journal:
+                service = AccountAdopter(self.plan, journal, "account")
+                self.assertEqual(service.snapshot()["positions.shares.quantity"], 1)
+                with self.holdings_patch(short, long, long_qty=0):
+                    with self.assertRaisesRegex(JournalError, "differ"):
+                        service.snapshot()
+
+    def test_ratio_and_missing_leg(self):
+        short, long = self.spread(ratio=2)
+        with self.holdings_patch(short, long, short_qty=1):
+            with self.session("missing") as journal:
+                runner = self.start(journal)
+                self.assertEqual(runner.adopter.snapshot()["account.positions.shares.quantity"], 0)
+                runner.update()
+                self.assertEqual(journal.owned_legs("shares"), {})
+        with self.holdings_patch(short, long, short_qty=4):
+            with self.session("ratio") as journal:
+                self.start(journal).update()
+                self.assertEqual(journal.owned_legs("shares"), {
+                    ("OPTION", short): -2, ("OPTION", long): 1})
+
+    def test_diagnostic_spread_and_conflicting_order(self):
+        from io import StringIO
+        from tradeplans.execution.runner import StrategyRunner
+        from tradeplans.execution.state import StdoutJournal
+        short, long = self.spread()
+        with self.holdings_patch(short, long):
+            journal = StdoutJournal(StringIO())
+            service = AccountAdopter(self.plan, journal, "account",
+                                     instance_id="spread", definition_hash="hash")
+            runner = StrategyRunner(self.plan, journal=journal, adopter=service,
+                                    observations=service.snapshot)
+            runner.initialize_execution(instance_id="spread", definition_hash="hash")
+            runner.update()
+            self.assertEqual(service.snapshot()["positions.shares.quantity"], 1)
+            with patch("tradeplans.execution.adoption.api.get_account_orders", return_value=[
+                    {"status": "WORKING", "orderLegCollection": [
+                        {"instrument": {"assetType": "OPTION", "symbol": short}}]}]):
+                with self.assertRaisesRegex(JournalError, "Conflicting"):
+                    service.snapshot()
