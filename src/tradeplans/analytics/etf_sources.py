@@ -56,8 +56,12 @@ def _date(value):
 
 
 def _percent(value):
+    text = str(value).strip()
+    # A standalone dash denotes an unavailable reported weight, not zero.
+    if text in {"-", "—", "–", ""}:
+        return None
     try:
-        result = float(str(value).strip().rstrip("%").replace(",", "")) / 100
+        result = float(text.rstrip("%").replace(",", "")) / 100
     except ValueError as exc:
         raise SourceError(f"Invalid percentage: {value!r}") from exc
     if not math.isfinite(result):
@@ -131,7 +135,7 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
     if any(value != stamp for value in stamps):
         raise SourceError("Report date mismatch")
     frame["provider_symbol"] = frame[symbol_column].astype(str).str.strip()
-    frame["weight"] = frame[weight_column].map(_percent)
+    frame["weight"] = frame[weight_column].map(_percent).astype("Float64")
     frame["asset_class"] = (frame[asset_class_column] if asset_class_column
                             else None)
     frame["fund_symbol"] = symbol

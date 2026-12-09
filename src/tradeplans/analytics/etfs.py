@@ -196,7 +196,7 @@ def refresh(symbol, *, provider, file=None, url=None, authorized=False,
     for ticker, weight in zip(equities["provider_symbol"], equities["weight"]):
         if ticker not in symbol_map:
             raise ETFError(f"Unmapped issuer symbol: {ticker}")
-        members.append((symbol_map[ticker], float(weight)))
+        members.append((symbol_map[ticker], None if pd.isna(weight) else float(weight)))
     with ETFStore(path) as store:
         store.replace_holdings(symbol, members, source=frame["source"].iloc[0],
                                as_of=frame["as_of"].iloc[0])
