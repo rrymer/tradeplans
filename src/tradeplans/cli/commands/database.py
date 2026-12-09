@@ -14,6 +14,9 @@ def run(args: argparse.Namespace) -> int:
         if args.db_command == "init":
             version = database.initialize()
             print(f"Database ready: {database.default_db_path()} (schema {version})")
+            from tradeplans.analytics.bootstrap import initialize_catalogs
+            initialize_catalogs(populate=getattr(args, "catalogs", False),
+                                offline=getattr(args, "offline", False))
         elif args.db_command == "status":
             print(json.dumps(database.status(), indent=2))
         elif args.db_command == "migrate":

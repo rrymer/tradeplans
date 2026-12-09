@@ -21,3 +21,6 @@ complete=True and a verified symbol_map mapping provider tickers to US equity
 symbols. It stores only direct equity membership, not all fund assets or exposure.
 Raw DataFrames preserve derivative rows and signed market weights. Classifications
 must be explicitly sourced through set_focus; no automatic inference.
+
+
+Remote issuer downloads are cached after successful parsing under the selected environment's catalogs/<provider>/ directory, keyed by URL. Subsequent calls use the cached file; refresh=True requests a new file, offline=True prohibits downloads. Authorization is still required for remote requests. No automatic issuer catalog discovery is available yet.

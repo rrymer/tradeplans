@@ -6,6 +6,7 @@ from pathlib import Path
 import math
 import pandas as pd
 from tradeplans.analytics.symbols import download, SourceError
+from tradeplans.analytics.catalogs import cache_path, publish, url_filename
 
 ISSUERS = {"spdr": "State Street", "ishares": "iShares", "direxion": "Direxion"}
 CATALOG_PAGES = {
@@ -22,15 +23,23 @@ def _source(provider):
     return ISSUERS[provider]
 
 
-def _bytes(provider, file=None, url=None, *, authorized=False, fetch=download):
+def _bytes(provider, file=None, url=None, *, authorized=False, fetch=download,
+           refresh=False, offline=False):
     source = _source(provider)
     if (file is None) == (url is None):
         raise SourceError("Supply exactly one local file or explicit download URL")
     if file is not None:
-        return Path(file).read_bytes()
+        return Path(file).read_bytes(), None
+    if refresh and offline:
+        raise SourceError("Refresh and offline are mutually exclusive")
+    path = cache_path(provider, url_filename(url))
+    if path.is_file() and not refresh:
+        return path.read_bytes(), None
+    if offline:
+        raise SourceError(f"Offline catalog miss: {provider}")
     if not authorized:
         raise SourceError("Remote retrieval requires confirmation of provider permission")
-    return fetch(source, url).content
+    return fetch(source, url).content, path
 
 
 def _rows(content):
@@ -89,7 +98,7 @@ def _read(content, *, sheet=0):
 
 def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
                    as_of=None, symbol_column=None, weight_column=None,
-                   asset_class_column=None, sheet=0, fetch=download):
+                   asset_class_column=None, sheet=0, fetch=download, refresh=False, offline=False):
     """Return reported rows, preserving original columns and signed weights.
 
     iShares CSV format is verified. For other issuers specify actual header
@@ -102,7 +111,8 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
         raise SourceError("Fund symbol required")
     if file is None and url is None and provider == "ishares" and symbol == "IVV":
         url = IVV_URL
-    content = _bytes(provider, file, url, authorized=authorized, fetch=fetch)
+    content, destination = _bytes(provider, file, url, authorized=authorized, fetch=fetch,
+                                  refresh=refresh, offline=offline)
     rows = _read(content, sheet=sheet)
     if provider == "ishares":
         symbol_column = symbol_column or "Ticker"
@@ -127,13 +137,17 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
     frame["fund_symbol"] = symbol
     frame["source"] = source
     frame["as_of"] = stamp
+    if destination is not None:
+        publish(destination, content)
     return frame
 
 
 def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of,
-                  symbol_column="Ticker", name_column="Name", sheet=0, fetch=download):
+                  symbol_column="Ticker", name_column="Name", sheet=0, fetch=download,
+                  refresh=False, offline=False):
     """Parse an issuer export with explicit column mapping and report date."""
-    content = _bytes(provider, file, url, authorized=authorized, fetch=fetch)
+    content, destination = _bytes(provider, file, url, authorized=authorized, fetch=fetch,
+                                  refresh=refresh, offline=offline)
     frame, _ = _table(_read(content, sheet=sheet), symbol_column=symbol_column)
     if name_column not in frame:
         raise SourceError("Missing issuer fund name column")
@@ -144,4 +158,6 @@ def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of,
         raise SourceError("Missing or duplicate fund identity")
     frame["source"] = _source(provider)
     frame["as_of"] = _date(as_of)
+    if destination is not None:
+        publish(destination, content)
     return frame

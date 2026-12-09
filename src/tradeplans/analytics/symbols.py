@@ -133,15 +133,38 @@ def parse_directory(document: Download, filename: str) -> Directory:
         raise SourceError(f"Nasdaq Trader {filename}: invalid directory ({exc})") from exc
 
 
-def fetch_directories(*, fetch=download) -> tuple[Directory, Directory]:
-    """Return both listing files or raise; no partial result is published."""
-    return tuple(parse_directory(fetch("Nasdaq Trader", BASE_URL + name), name)
-                 for name in FILES)
+def fetch_directories(*, fetch=download, refresh=False, offline=False,
+                      cache=True) -> tuple[Directory, Directory]:
+    """Cache-first retrieval; validate both files before publishing downloads."""
+    from tradeplans.analytics.catalogs import cache_path, publish
+    from datetime import datetime, timezone
+    if refresh and offline:
+        raise SourceError("Refresh and offline are mutually exclusive")
+    # Injected transports remain isolated unless the caller opts in explicitly
+    # via the real transport; test fixtures must never pollute the local cache.
+    use_cache = cache and fetch is download
+    directories = []
+    pending = []
+    for name in FILES:
+        path = cache_path("nasdaq", name)
+        if use_cache and path.is_file() and not refresh:
+            document = Download("Nasdaq Trader", BASE_URL + name,
+                datetime.fromtimestamp(path.stat().st_mtime, timezone.utc), path.read_bytes())
+        else:
+            if offline:
+                raise SourceError(f"Offline catalog miss: {name}")
+            document = fetch("Nasdaq Trader", BASE_URL + name)
+            if use_cache:
+                pending.append((path, document.content))
+        directories.append(parse_directory(document, name))
+    for path, content in pending:
+        publish(path, content)
+    return tuple(directories)
 
 
-def fetch_listings(*, fetch=download) -> pd.DataFrame:
+def fetch_listings(*, fetch=download, refresh=False, offline=False, cache=True) -> pd.DataFrame:
     """Fetch both US listing directories and return one table; preserve source codes."""
-    directories = fetch_directories(fetch=fetch)
+    directories = fetch_directories(fetch=fetch, refresh=refresh, offline=offline, cache=cache)
     return pd.concat([directory.to_dataframe() for directory in directories],
                      ignore_index=True)
 

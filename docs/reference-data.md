@@ -54,3 +54,6 @@ etfs = listed[listed["etf"]]
 Each row includes the six Listing fields plus source and timezone-aware as_of.
 Exchange codes and original symbols are preserved. Conversion of a Directory
 is in-memory only; fetch_listings downloads both files. No database writes.
+
+
+Catalog files are stored under the selected environment's catalogs/ directory. `tradeplans init --catalogs` or `tradeplans db init --catalogs` downloads missing Nasdaq directories. Ordinary init creates the directory offline. `fetch_listings()` is cache-first; use `refresh=True` to redownload and `offline=True` for cache-only access. Cached files are published after validation. No automatic issuer collection is enabled pending verified URLs and permissions.
