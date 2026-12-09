@@ -5,6 +5,7 @@ from datetime import date, datetime
 from io import BytesIO, StringIO
 from pathlib import Path
 import math
+import re
 import pandas as pd
 from tradeplans.analytics.symbols import download, SourceError
 from tradeplans.analytics.catalogs import cache_path, publish, url_filename
@@ -57,7 +58,7 @@ def _rows(content):
 
 
 def _date(value):
-    for fmt in ("%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%m/%d/%Y"):
+    for fmt in ("%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%d-%b-%Y", "%m/%d/%Y"):
         try:
             return datetime.strptime(str(value).strip(), fmt).date().isoformat()
         except ValueError:
@@ -143,11 +144,20 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
     symbol = symbol.strip().upper()
     if not symbol:
         raise SourceError("Fund symbol required")
-    if file is None and url is None and provider == "ishares" and symbol == "IVV":
-        url = IVV_URL
+    if file is None and url is None:
+        if provider == "ishares" and symbol == "IVV":
+            url = IVV_URL
+        elif provider == "spdr":
+            if not re.fullmatch(r"[A-Z0-9]+", symbol):
+                raise SourceError("Unsupported SPDR fund ticker")
+            url = ("https://www.ssga.com/us/en/institutional/library-content/"
+                   f"products/fund-data/etfs/us/holdings-daily-us-en-{symbol.lower()}.xlsx")
     content, destination = _bytes(provider, file, url, authorized=authorized, fetch=fetch,
                                   refresh=refresh, offline=offline)
     rows = _read(content, sheet=sheet)
+    if provider == "spdr":
+        symbol_column = symbol_column or "Ticker"
+        weight_column = weight_column or "Weight"
     if provider == "ishares":
         symbol_column = symbol_column or "Ticker"
         if weight_column is None:
@@ -160,6 +170,19 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
                              asset_class_column=asset_class_column)
     stamps = [_date(row[1]) for row in preamble if len(row) > 1
               and str(row[0]).strip().lower() == "fund holdings as of"]
+    if provider == "spdr":
+        tickers = [str(row[1]).strip().upper() for row in preamble
+                   if len(row) > 1 and str(row[0]).strip() == "Ticker Symbol:"]
+        if tickers and tickers != [symbol]:
+            raise SourceError("SPDR holdings ticker mismatch")
+        if url is not None and not tickers:
+            raise SourceError("Missing SPDR holdings fund ticker")
+        for row in preamble:
+            if len(row) > 1 and str(row[0]).strip() == "Holdings:":
+                value = str(row[1]).strip()
+                if not value.startswith("As of "):
+                    raise SourceError("Invalid SPDR holdings date")
+                stamps.append(_date(value[6:]))
     if as_of is None and not stamps:
         raise SourceError("Supply the report as_of date; download time is not report time")
     stamp = _date(as_of) if as_of is not None else stamps[0]
@@ -170,6 +193,8 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
     frame["asset_class"] = (frame[asset_class_column] if asset_class_column
                             else None)
     frame["fund_symbol"] = symbol
+    if provider == "spdr" and "Name" in frame:
+        frame["name"] = frame["Name"]
     frame["source"] = source
     frame["as_of"] = stamp
     if destination is not None:

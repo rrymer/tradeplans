@@ -167,9 +167,44 @@ def get(symbol, *, path=None):
         return store.get(symbol)
 
 
-def holdings(symbol, *, min_as_of=None, path=None):
+def holdings(symbol, *, min_as_of=None, path=None, authorized=False,
+             offline=False, refresh=False):
+    """Read cached membership, or retrieve a supported issuer snapshot on miss."""
+    if refresh and offline:
+        raise ETFError("Refresh and offline are mutually exclusive")
     with ETFStore(path) as store:
-        return store.holdings(symbol,min_as_of=min_as_of)
+        _bootstrap_catalog(store, path)
+        fund = store.get(symbol)
+        if not refresh and fund["holdings_watchlist_id"] is not None:
+            try:
+                return store.holdings(symbol, min_as_of=min_as_of)
+            except ETFError:
+                if offline:
+                    raise
+        if fund["source"] != "State Street":
+            raise ETFError(f"No automatic holdings adapter for {fund['source']}")
+        if not authorized and not offline:
+            offline = True
+        frame = fetch_holdings(symbol, provider="spdr", authorized=authorized,
+                               offline=offline, refresh=refresh or (min_as_of is not None and not offline))
+        if min_as_of is not None and frame["as_of"].iloc[0] < date.fromisoformat(min_as_of).isoformat():
+            raise ETFError(f"Stale issuer holdings for {symbol}")
+        from tradeplans.analytics.symbols import fetch_listings
+        listed = fetch_listings(offline=offline)
+        eligible = set(listed.loc[~listed["etf"], "symbol"])
+        if "Local Currency" not in frame or "Identifier" not in frame:
+            raise ETFError("Missing SPDR holdings identity fields")
+        matched = frame[frame["provider_symbol"].isin(eligible)
+                        & frame["Local Currency"].eq("USD")]
+        if matched.empty:
+            raise ETFError("No matching US listed securities in holdings report")
+        members = [(ticker, None if pd.isna(weight) else float(weight))
+                   for ticker, weight in zip(matched["provider_symbol"], matched["weight"])]
+        store.replace_holdings(symbol, members, source="State Street (US listed security projection)",
+                               as_of=frame["as_of"].iloc[0])
+        result = store.holdings(symbol, min_as_of=min_as_of)
+        result.attrs["excluded_rows"] = len(frame) - len(matched)
+        return result
 
 
 def containing(symbol, *, path=None):

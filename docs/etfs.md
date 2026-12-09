@@ -43,3 +43,6 @@ print(etfs.list(sector="Financials"))
 ```
 
 On an empty focus cache, public industries/list/get also attempt to import the existing SPDR workbook offline. The exact benchmark crosswalk is a TradePlans research taxonomy, not official GICS assignments. Unknown benchmarks remain unclassified. Import preserves existing holdings links. No holdings are downloaded by catalog import; use a verified holdings report separately. iShares metadata import remains pending because its catalog has no unified source date and the current schema requires one.
+
+
+SPDR holdings use the issuer's per-symbol XLSX endpoint and observed metadata. holdings('XLF', authorized=True) downloads on cache miss and persists a US-listed non-ETF USD security projection (exact ticker matches to Nasdaq directories). This is not a full portfolio or authoritative common-stock classification. Raw reports retain source rows. Reverse lookup is limited to imported snapshots. Workbook footer and complete coverage have not been verified.

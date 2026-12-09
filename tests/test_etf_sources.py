@@ -146,3 +146,14 @@ class IssuerTests(unittest.TestCase):
             with self.assertRaises(SourceError):
                 etfs.fetch_catalog(provider="ishares", authorized=True, refresh=True, fetch=fetch)
             self.assertEqual(etfs.fetch_catalog(provider="ishares", offline=True).symbol.tolist(), ["ABC"])
+
+    def test_spdr_holdings_report_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "holdings.csv"
+            file.write_text("Fund Name:,Example Fund\nTicker Symbol:,XLF\nHoldings:,As of 08-Dec-2026\n\nName,Ticker,Identifier,SEDOL,Weight,Sector,Shares Held,Local Currency\nExample Bank,ABC,123456789,1234567,13.533493,-,100,USD\n")
+            frame = etfs.fetch_holdings("XLF", provider="spdr", file=file)
+            self.assertAlmostEqual(frame.weight.iloc[0], .13533493)
+            self.assertEqual(frame.as_of.iloc[0], "2026-12-08")
+            self.assertEqual(frame.provider_symbol.iloc[0], "ABC")
+            with self.assertRaisesRegex(SourceError, "ticker mismatch"):
+                etfs.fetch_holdings("XLK", provider="spdr", file=file)
