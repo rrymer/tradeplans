@@ -74,12 +74,32 @@ def _percent(value):
     return result
 
 
-def _table(rows, *, symbol_column, weight_column=None):
-    required = {symbol_column} | ({weight_column} if weight_column else set())
+def _table(rows, *, symbol_column, weight_column=None, name_column=None,
+           asset_class_column=None, allow_duplicate_metadata=False):
+    required = {v for v in (symbol_column, weight_column, name_column,
+                            asset_class_column) if v is not None}
     for index, row in enumerate(rows):
         header = [str(v).strip() for v in row]
         if required.issubset(header):
-            if len(header) != len(set(header)):
+            ambiguous = sorted(v for v in required if header.count(v) > 1)
+            if ambiguous:
+                raise SourceError(f"Duplicate required columns: {ambiguous}")
+            if allow_duplicate_metadata:
+                # Preserve every column, including repeated metrics and unnamed
+                # Excel spacer cells, without overwriting any source values.
+                reserved = set(header)
+                used = set()
+                for i, value in enumerate(header):
+                    if not value or value in used:
+                        base = value or f"unnamed_{i + 1}"
+                        candidate = base
+                        suffix = 2
+                        while candidate in reserved or candidate in used:
+                            candidate = f"{base}.{suffix}"
+                            suffix += 1
+                        header[i] = candidate
+                    used.add(header[i])
+            elif len(header) != len(set(header)):
                 raise SourceError("Duplicate header")
             records = []
             for record in rows[index + 1:]:
@@ -131,7 +151,8 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
         asset_class_column = asset_class_column or "Asset Class"
     if not symbol_column or not weight_column:
         raise SourceError("Specify actual issuer symbol and percentage weight columns")
-    frame, preamble = _table(rows, symbol_column=symbol_column, weight_column=weight_column)
+    frame, preamble = _table(rows, symbol_column=symbol_column, weight_column=weight_column,
+                             asset_class_column=asset_class_column)
     stamps = [_date(row[1]) for row in preamble if len(row) > 1
               and str(row[0]).strip().lower() == "fund holdings as of"]
     if as_of is None and not stamps:
@@ -168,9 +189,9 @@ def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of,
         name_column = "Fund Name" if provider == "spdr" else "Name"
     content, destination = _bytes(provider, file, url, authorized=authorized, fetch=fetch,
                                   refresh=refresh, offline=offline)
-    frame, _ = _table(_read(content, sheet=sheet), symbol_column=symbol_column)
-    if name_column not in frame:
-        raise SourceError("Missing issuer fund name column")
+    frame, _ = _table(_read(content, sheet=sheet), symbol_column=symbol_column,
+                      name_column=name_column,
+                      allow_duplicate_metadata=True)
     frame["symbol"] = frame[symbol_column].astype(str).str.strip().str.upper()
     frame["name"] = frame[name_column].astype(str).str.strip()
     if (frame["symbol"].eq("").any() or frame["name"].eq("").any()

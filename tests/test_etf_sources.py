@@ -60,3 +60,32 @@ class IssuerTests(unittest.TestCase):
         for value in ("garbage", "inf", "nan", "1-2"):
             with self.subTest(value=value), self.assertRaises(SourceError):
                 _percent(value)
+
+    def test_catalog_duplicate_metadata_headers(self):
+        from tradeplans.analytics.etf_sources import _table
+        rows = [
+            ["Ticker", "Fund Name", "", "", "Return", "Return", "Return.2"],
+            ["ABC", "Example Fund", "", "", "1", "2", "3"],
+        ]
+        frame, _ = _table(rows, symbol_column="Ticker", name_column="Fund Name",
+                          allow_duplicate_metadata=True)
+        self.assertTrue(frame.columns.is_unique)
+        self.assertEqual(frame.loc[0, "Ticker"], "ABC")
+        self.assertEqual(frame.loc[0, "Return"], "1")
+        self.assertEqual(frame.loc[0, "Return.3"], "2")
+        self.assertEqual(frame.loc[0, "Return.2"], "3")
+        self.assertEqual(frame.shape, (1, 7))
+        for header in (["Ticker", "Ticker", "Fund Name"],
+                       ["Ticker", "Fund Name", "Fund Name"]):
+            with self.assertRaisesRegex(SourceError, "Duplicate required"):
+                _table([header, ["ABC", "ABC", "Example"]], symbol_column="Ticker",
+                       name_column="Fund Name", allow_duplicate_metadata=True)
+
+    def test_catalog_duplicate_headers_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "catalog.csv"
+            file.write_text("Ticker,Fund Name,,,Return,Return\nABC,Example,,,1,2\n")
+            frame = etfs.fetch_catalog(provider="spdr", file=file, as_of="2026-12-08")
+            self.assertEqual(frame.symbol.tolist(), ["ABC"])
+            self.assertEqual(frame.name.tolist(), ["Example"])
+            self.assertEqual(frame["Return.2"].tolist(), ["2"])
