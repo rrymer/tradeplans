@@ -131,7 +131,7 @@ class ETFStore(WatchlistStore):
             "JOIN instruments i ON i.id=m.instrument_id JOIN watchlists w ON w.id=m.watchlist_id "
             "WHERE w.id=? ORDER BY i.symbol",self.db,params=[list_id])
         if result.empty:
-            raise ETFError(f"No cached holdings for {symbol}")
+            raise ETFError(f"No cached holdings for {symbol}; import a verified holdings snapshot first")
         if min_as_of is not None and result["as_of"].iloc[0] < date.fromisoformat(min_as_of).isoformat():
             raise ETFError(f"Stale cached holdings for {symbol}")
         return result
@@ -151,16 +151,19 @@ class ETFStore(WatchlistStore):
 
 def industries(*, path=None):
     with ETFStore(path) as store:
+        _bootstrap_catalog(store, path)
         return store.industries()
 
 
 def list(*, industry=None, sector=None, taxonomy=None, path=None):
     with ETFStore(path) as store:
+        _bootstrap_catalog(store, path)
         return store.list(industry=industry,sector=sector,taxonomy=taxonomy)
 
 
 def get(symbol, *, path=None):
     with ETFStore(path) as store:
+        _bootstrap_catalog(store, path)
         return store.get(symbol)
 
 
@@ -176,6 +179,109 @@ def containing(symbol, *, path=None):
 
 # Explicit file/remote adapters; no download on import.
 from tradeplans.analytics.etf_sources import fetch_catalog, fetch_holdings
+
+
+# Explicit benchmark crosswalk, not a constituent classification or licensed GICS feed.
+# Exact benchmark names only; unmatched products remain unclassified.
+SPDR_FOCUS = {
+    "Communication Services Select Sector Index": ("Communication Services", ""),
+    "Consumer Discretionary Select Sector Index": ("Consumer Discretionary", ""),
+    "Consumer Staples Select Sector Index": ("Consumer Staples", ""),
+    "Energy Select Sector Index": ("Energy", ""),
+    "Financial Select Sector Index": ("Financials", ""),
+    "Health Care Select Sector Index": ("Health Care", ""),
+    "Industrial Select Sector Index": ("Industrials", ""),
+    "Materials Select Sector Index": ("Materials", ""),
+    "Real Estate Select Sector Index": ("Real Estate", ""),
+    "Technology Select Sector Index": ("Information Technology", ""),
+    "Utilities Select Sector Index": ("Utilities", ""),
+    "S&P Retail Select Industry Index": ("Consumer Discretionary", "Retail"),
+    "S&P Retail Select Industry Index (TM)": ("Consumer Discretionary", "Retail"),
+    "S&P Banks Select Industry Index": ("Financials", "Banks"),
+    "S&P Regional Banks Select Industry Index": ("Financials", "Regional Banks"),
+    "S&P Biotechnology Select Industry Index": ("Health Care", "Biotechnology"),
+    "S&P Semiconductor Select Industry Index": ("Information Technology", "Semiconductors"),
+    "S&P Homebuilders Select Industry Index": ("Consumer Discretionary", "Homebuilders"),
+}
+
+
+def import_catalog(frame, *, provider, path=None):
+    """Import dated issuer metadata and exact benchmark focus in one transaction.
+
+    Unknown benchmark names are left unclassified. Undated catalog rows are
+    rejected rather than substituting a retrieval date for a source date.
+    """
+    if provider != "spdr":
+        raise ETFError("Dated catalog ingestion is currently supported for SPDR")
+    required = {"symbol", "name", "source", "as_of", "Primary Index"}
+    if not required.issubset(frame.columns) or frame.empty:
+        raise ETFError("Missing SPDR catalog fields or empty catalog")
+    if frame["symbol"].duplicated().any():
+        raise ETFError("Duplicate catalog symbols")
+    rows = []
+    for row in frame.to_dict("records"):
+        symbol = _required(row["symbol"], "Symbol").upper()
+        name = _required(row["name"], "Name")
+        source = _required(row["source"], "Source")
+        if source != "State Street":
+            raise ETFError("Unexpected SPDR source")
+        stamp = date.fromisoformat(row["as_of"]).isoformat()
+        ratio = row.get("Gross Expense Ratio")
+        if pd.isna(ratio) or str(ratio).strip() in {"", "-"}:
+            ratio = None
+        else:
+            if not str(ratio).strip().endswith("%"):
+                raise ETFError("Expected percentage expense ratio")
+            ratio = _fraction(float(str(ratio).strip()[:-1]) / 100)
+        benchmark = str(row["Primary Index"]).strip().rstrip("®™").strip()
+        rows.append((symbol, name, source, stamp, ratio, SPDR_FOCUS.get(benchmark)))
+    classified = 0
+    with ETFStore(path) as store, store.db:
+        store.db.execute("BEGIN IMMEDIATE")
+        for symbol, name, source, stamp, ratio, focus in rows:
+            ident = store._instrument(symbol, "EQUITY", name=name)
+            prior = store.db.execute("SELECT source,as_of FROM etf_catalog WHERE instrument_id=?",
+                                     (ident,)).fetchone()
+            if prior is not None and prior["as_of"] > stamp:
+                continue
+            store.db.execute(
+                "INSERT INTO etf_catalog(instrument_id,source,as_of,issuer,expense_ratio) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(instrument_id) DO UPDATE SET "
+                "source=excluded.source,as_of=excluded.as_of,issuer=excluded.issuer,"
+                "expense_ratio=excluded.expense_ratio",
+                (ident, source, stamp, source, ratio))
+            store.db.execute("DELETE FROM etf_focus WHERE instrument_id=? AND taxonomy=? AND source=?",
+                             (ident, "tradeplans-benchmark-focus", source))
+            if focus:
+                store.db.execute("INSERT INTO etf_focus VALUES (?,?,?,?,?,?)",
+                                 (ident, "tradeplans-benchmark-focus", source, *focus, stamp))
+                classified += 1
+    return {"catalog_rows": len(rows), "classified": classified}
+
+
+def refresh_catalog(*, provider="spdr", path=None, **kwargs):
+    """Fetch or reuse raw catalog, then atomically populate the local database."""
+    if provider != "spdr":
+        raise ETFError("Dated catalog ingestion is currently supported for SPDR")
+    frame = fetch_catalog(provider=provider, **kwargs)
+    frame.attrs["import_summary"] = import_catalog(frame, provider=provider, path=path)
+    return frame
+
+
+def _bootstrap_catalog(store, path):
+    """Populate an empty catalog from existing validated files, never network."""
+    if store.db.execute("SELECT 1 FROM etf_focus LIMIT 1").fetchone():
+        return
+    from tradeplans.analytics.symbols import SourceError
+    try:
+        frame = fetch_catalog(provider="spdr", offline=True)
+    except SourceError as exc:
+        if "Offline catalog miss" in str(exc):
+            return
+        raise
+    import_catalog(frame, provider="spdr", path=path)
+
+
 
 
 def refresh(symbol, *, provider, file=None, url=None, authorized=False,

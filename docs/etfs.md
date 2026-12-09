@@ -30,3 +30,16 @@ The SPDR workbook adapter uses the observed two-row header (Ticker, Name, As of*
 
 
 The iShares default catalog URL is the US JSON product screener. ETF rows retain provider product IDs, source display and raw metric values, and individual metric dates. The response has no established unified report date, so as_of is null; omit the as_of argument. Raw JSON is cached only after validation. Endpoint/schema are based on public third-party documentation, not a verified live response from this environment. See https://github.com/Query-farm/vgi-etf-ishares for the endpoint reference. Direxion default HTML ingestion remains unfinished.
+
+
+## Populate the queryable catalog
+
+```python
+from tradeplans.analytics import etfs
+catalog = etfs.refresh_catalog(provider="spdr", authorized=True)
+print(catalog.attrs["import_summary"])
+print(etfs.list(industry="Retail"))
+print(etfs.list(sector="Financials"))
+```
+
+On an empty focus cache, public industries/list/get also attempt to import the existing SPDR workbook offline. The exact benchmark crosswalk is a TradePlans research taxonomy, not official GICS assignments. Unknown benchmarks remain unclassified. Import preserves existing holdings links. No holdings are downloaded by catalog import; use a verified holdings report separately. iShares metadata import remains pending because its catalog has no unified source date and the current schema requires one.
