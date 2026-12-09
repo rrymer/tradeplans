@@ -1,5 +1,6 @@
 """Read-only ETF catalog queries, separate from account funds."""
 import json
+import sys
 from tradeplans.analytics import etfs
 
 
@@ -13,6 +14,13 @@ def run(args):
         result = etfs.get(args.symbol)
     elif command == "holdings":
         result = etfs.holdings(args.symbol,min_as_of=args.min_as_of)
+    elif command == "refresh-holdings":
+        def progress(row):
+            print(f"{row['symbol']}: {row['status']}", file=sys.stderr, flush=True)
+        result = etfs.refresh_all_holdings(provider=args.provider,
+            authorized=args.authorized, offline=args.offline, refresh=args.refresh,
+            min_as_of=args.min_as_of, symbols=args.symbols, delay=args.delay,
+            progress=None if args.json else progress)
     else:
         result = etfs.containing(args.symbol)
     if isinstance(result, dict):
@@ -30,4 +38,4 @@ def run(args):
         print(result.to_json(orient="records",indent=2))
     else:
         print(result.to_string(index=False))
-    return 0
+    return int(command == "refresh-holdings" and result.attrs["summary"]["failed"] > 0)

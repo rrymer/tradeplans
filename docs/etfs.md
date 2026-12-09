@@ -49,3 +49,8 @@ SPDR holdings use the issuer's per-symbol XLSX endpoint and observed metadata. h
 
 
 Classification filters are case-insensitive and validated against cached nonblank values. Unknown or misplaced values raise plain ValueError with available choices and a sector/industry hint when applicable. Valid filters with no joint match return an empty DataFrame. An unpopulated focus cache raises ETFError.
+
+
+## Bulk holdings ingestion
+
+Run `etfs.refresh_all_holdings(provider='spdr', authorized=True)` or `uv run tradeplans funds refresh-holdings --authorized`. The result has per-fund status, snapshot date, holdings count, excluded rows (on newly loaded reports), error, and `attrs['summary']`. Previously imported snapshots are skipped unless `refresh=True` or `min_as_of` requires a newer snapshot. Optional `symbols=['XLK','SPY']` selects a subset; `offline=True` imports available raw files without network. Requests are sequential with a one-second default delay between fund attempts; this is conservative pacing, not a verified issuer limit. Failures leave prior snapshots intact; rerun to resume. CLI exits nonzero on any fund failure. `containing()` stays offline and coverage-limited. Only SPDR is supported, and funds with no eligible USD non-ETF US-listed holdings are reported as failures, not silently treated as complete portfolios.

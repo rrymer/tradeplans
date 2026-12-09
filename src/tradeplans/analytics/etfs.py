@@ -4,6 +4,7 @@ Only caller-supplied reference data is persisted. No provider coverage is implie
 """
 from datetime import date
 import math
+import time
 import pandas as pd
 
 from tradeplans.store.watchlists import WatchlistStore, _required
@@ -190,44 +191,149 @@ def get(symbol, *, path=None):
         return store.get(symbol)
 
 
+def _eligible_listings(*, offline):
+    from tradeplans.analytics.symbols import fetch_listings
+    listed = fetch_listings(offline=offline)
+    return set(listed.loc[~listed["etf"], "symbol"])
+
+
+def _load_spdr_holdings(store, symbol, *, authorized, offline, refresh,
+                        min_as_of, eligible):
+    fund = store.get(symbol)
+    if fund["source"] != "State Street":
+        raise ETFError(f"No automatic holdings adapter for {fund['source']}")
+    frame = fetch_holdings(symbol, provider="spdr", authorized=authorized,
+                           offline=offline, refresh=refresh)
+    stamp = frame["as_of"].iloc[0]
+    if min_as_of is not None and stamp < min_as_of:
+        raise ETFError(f"Stale issuer holdings for {symbol}")
+    if "Local Currency" not in frame or "Identifier" not in frame:
+        raise ETFError("Missing SPDR holdings identity fields")
+    matched = frame[frame["provider_symbol"].isin(eligible)
+                    & frame["Local Currency"].eq("USD")]
+    if matched.empty:
+        raise ETFError("No matching US listed securities in holdings report")
+    members = [(ticker, None if pd.isna(weight) else float(weight))
+               for ticker, weight in zip(matched["provider_symbol"], matched["weight"])]
+    # Keep the last good snapshot if a provider serves an older file.
+    prior = store.db.execute("SELECT as_of FROM watchlists WHERE id=?",
+                             (fund["holdings_watchlist_id"],)).fetchone()
+    if prior is not None and prior["as_of"] and prior["as_of"] > stamp:
+        raise ETFError(f"Issuer holdings older than cached snapshot for {symbol}")
+    store.replace_holdings(symbol, members, source="State Street (US listed security projection)",
+                           as_of=stamp)
+    result = store.holdings(symbol, min_as_of=min_as_of)
+    result.attrs["excluded_rows"] = len(frame) - len(matched)
+    return result
+
+
 def holdings(symbol, *, min_as_of=None, path=None, authorized=False,
              offline=False, refresh=False):
     """Read cached membership, or retrieve a supported issuer snapshot on miss."""
-    if refresh and offline:
-        raise ETFError("Refresh and offline are mutually exclusive")
+    if refresh and (offline or not authorized):
+        raise ValueError("Refresh requires authorized online retrieval")
+    offline = offline or not authorized
+    if min_as_of is not None:
+        min_as_of = date.fromisoformat(min_as_of).isoformat()
     with ETFStore(path) as store:
         _bootstrap_catalog(store, path)
-        fund = store.get(symbol)
-        if not refresh and fund["holdings_watchlist_id"] is not None:
+        if not refresh:
             try:
                 return store.holdings(symbol, min_as_of=min_as_of)
             except ETFError:
-                if offline:
-                    raise
-        if fund["source"] != "State Street":
-            raise ETFError(f"No automatic holdings adapter for {fund['source']}")
-        if not authorized and not offline:
-            offline = True
-        frame = fetch_holdings(symbol, provider="spdr", authorized=authorized,
-                               offline=offline, refresh=refresh or (min_as_of is not None and not offline))
-        if min_as_of is not None and frame["as_of"].iloc[0] < date.fromisoformat(min_as_of).isoformat():
-            raise ETFError(f"Stale issuer holdings for {symbol}")
-        from tradeplans.analytics.symbols import fetch_listings
-        listed = fetch_listings(offline=offline)
-        eligible = set(listed.loc[~listed["etf"], "symbol"])
-        if "Local Currency" not in frame or "Identifier" not in frame:
-            raise ETFError("Missing SPDR holdings identity fields")
-        matched = frame[frame["provider_symbol"].isin(eligible)
-                        & frame["Local Currency"].eq("USD")]
-        if matched.empty:
-            raise ETFError("No matching US listed securities in holdings report")
-        members = [(ticker, None if pd.isna(weight) else float(weight))
-                   for ticker, weight in zip(matched["provider_symbol"], matched["weight"])]
-        store.replace_holdings(symbol, members, source="State Street (US listed security projection)",
-                               as_of=frame["as_of"].iloc[0])
-        result = store.holdings(symbol, min_as_of=min_as_of)
-        result.attrs["excluded_rows"] = len(frame) - len(matched)
-        return result
+                pass
+        return _load_spdr_holdings(store, symbol, authorized=authorized,
+            offline=offline, refresh=refresh or (min_as_of is not None and not offline),
+            min_as_of=min_as_of, eligible=_eligible_listings(offline=offline))
+
+
+def refresh_all_holdings(*, provider="spdr", authorized=False, offline=False,
+                         refresh=False, min_as_of=None, symbols=None, path=None,
+                         delay=1.0, progress=None):
+    """Load registered funds sequentially; return a per-fund outcome DataFrame.
+
+    A failed fund does not discard previous successful imports or snapshots.
+    Network retrieval is opt-in. Reverse membership remains a local query.
+    progress, if supplied, receives a copy of each completed outcome dict.
+    """
+    from tradeplans.analytics.symbols import SourceError
+    from zipfile import BadZipFile
+    if provider != "spdr":
+        raise ValueError("Bulk holdings ingestion currently supports spdr")
+    if refresh and (offline or not authorized):
+        raise ValueError("Refresh requires authorized online retrieval")
+    if not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0:
+        raise ValueError("delay must be finite and nonnegative")
+    if progress is not None and not callable(progress):
+        raise ValueError("progress must be callable")
+    if min_as_of is not None:
+        min_as_of = date.fromisoformat(min_as_of).isoformat()
+    offline = offline or not authorized
+    with ETFStore(path) as store:
+        _bootstrap_catalog(store, path)
+        available = store.list()
+    available = available.loc[available.source.eq("State Street"), "symbol"].tolist()
+    if not available and not offline:
+        refresh_catalog(provider=provider, authorized=authorized, path=path)
+        with ETFStore(path) as store:
+            frame = store.list()
+        available = frame.loc[frame.source.eq("State Street"), "symbol"].tolist()
+    if not available:
+        raise ETFError("No registered SPDR funds; import the catalog first")
+    if symbols is not None:
+        if isinstance(symbols, str):
+            symbols = [symbols]
+        requested = dict.fromkeys(_required(s, "Symbol").upper() for s in symbols)
+        missing = sorted(set(requested) - set(available))
+        if missing:
+            raise ValueError(f"Funds not in SPDR catalog: {', '.join(missing)}")
+        available = sorted(requested)
+    records = []
+    eligible = None
+    attempted = False
+    with ETFStore(path) as store:
+        for symbol in available:
+            outcome = dict(symbol=symbol, status="cached", as_of=None,
+                           holdings_count=None, excluded_rows=None, error=None)
+            try:
+                cached = None
+                if not refresh:
+                    try:
+                        cached = store.holdings(symbol, min_as_of=min_as_of)
+                    except ETFError:
+                        pass
+                if cached is None:
+                    if eligible is None:
+                        eligible = _eligible_listings(offline=offline)
+                    if attempted and not offline and delay:
+                        time.sleep(delay)
+                    attempted = True
+                    cached = _load_spdr_holdings(store, symbol, authorized=authorized,
+                        offline=offline, refresh=refresh or (min_as_of is not None and not offline),
+                        min_as_of=min_as_of, eligible=eligible)
+                    outcome["status"] = "loaded"
+                    outcome["excluded_rows"] = cached.attrs.get("excluded_rows")
+                outcome["as_of"] = cached["as_of"].iloc[0]
+                outcome["holdings_count"] = len(cached)
+            except (SourceError, ValueError, OSError, BadZipFile) as exc:
+                outcome["status"] = "failed"
+                outcome["error"] = str(exc)
+                # Report the retained snapshot, if any, even if stale.
+                try:
+                    retained = store.holdings(symbol)
+                except ETFError:
+                    pass
+                else:
+                    outcome["as_of"] = retained["as_of"].iloc[0]
+                    outcome["holdings_count"] = len(retained)
+            records.append(outcome)
+            if progress is not None:
+                progress(outcome.copy())
+    result = pd.DataFrame(records, columns=["symbol", "status", "as_of",
+                              "holdings_count", "excluded_rows", "error"])
+    result.attrs["summary"] = {status: int(result.status.eq(status).sum())
+                              for status in ("loaded", "cached", "failed")}
+    return result
 
 
 def containing(symbol, *, path=None):

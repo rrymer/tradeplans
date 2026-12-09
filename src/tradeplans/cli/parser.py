@@ -58,6 +58,16 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "holdings":
             sub.add_argument("--min-as-of", help="Earliest acceptable holdings date YYYY-MM-DD")
 
+    bulk = fund_commands.add_parser("refresh-holdings", help="Populate cached ETF holdings")
+    bulk.add_argument("--provider", choices=["spdr"], default="spdr")
+    bulk.add_argument("--authorized", action="store_true", help="Confirm permission for remote retrieval")
+    bulk.add_argument("--offline", action="store_true")
+    bulk.add_argument("--refresh", action="store_true", help="Redownload existing snapshots")
+    bulk.add_argument("--min-as-of")
+    bulk.add_argument("--symbols", nargs="+")
+    bulk.add_argument("--delay", type=float, default=1.0)
+    bulk.add_argument("--json", action="store_true")
+
     positions = commands.add_parser("positions", help="Work with account positions")
     positions_commands = positions.add_subparsers(dest="positions_command", required=True)
     positions_list_parser = positions_commands.add_parser("list", help="List positions")
