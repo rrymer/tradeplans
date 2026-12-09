@@ -1,0 +1,5 @@
+# ETF catalog (initial offline implementation, #39)
+
+The shared SQLite security master stores ETF identity as EQUITY; etf_catalog identifies funds. ETF focus is separate from constituent classifications. Holdings use system watchlists, with fractional weights and source/as-of metadata. Schema 003 is still unreleased and includes these tables; databases initialized from an earlier development revision of schema 3 must be recreated or exported before using this revision.
+
+Python: tradeplans.analytics.etfs exposes industries(), list(), get(), holdings(), containing(). CLI: tradeplans funds industries/list/show/holdings/containing. All queries are cache-only; no automatic provider requests. Use ETFStore.register, set_focus and replace_holdings to load caller-validated data. No authoritative taxonomy or issuer holdings provider has been verified or shipped. Reverse membership covers only cached funds; missing coverage is not a market-wide negative. Equity-symbol holdings only; not suitable for complete multi-asset fund accounting. No broker operations.

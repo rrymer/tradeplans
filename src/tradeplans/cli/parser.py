@@ -41,6 +41,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force an access-token refresh using the stored refresh token",
     )
 
+    funds = commands.add_parser("funds", help="Query the local ETF catalog")
+    fund_commands = funds.add_subparsers(dest="funds_command", required=True)
+    for name in ("industries", "list", "show", "holdings", "containing"):
+        sub = fund_commands.add_parser(name)
+        sub.add_argument("--json", action="store_true")
+        if name in ("show", "holdings", "containing"):
+            sub.add_argument("symbol")
+        if name == "list":
+            for field in ("industry", "sector", "taxonomy"):
+                sub.add_argument("--" + field)
+        if name == "holdings":
+            sub.add_argument("--min-as-of", help="Earliest acceptable holdings date YYYY-MM-DD")
+
     positions = commands.add_parser("positions", help="Work with account positions")
     positions_commands = positions.add_subparsers(dest="positions_command", required=True)
     positions_list_parser = positions_commands.add_parser("list", help="List positions")
