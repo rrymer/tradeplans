@@ -4,6 +4,7 @@ import json
 from datetime import date, datetime
 from io import BytesIO, StringIO
 from pathlib import Path
+from urllib.parse import urlsplit, urljoin
 import math
 import re
 import pandas as pd
@@ -131,6 +132,22 @@ def _read(content, *, sheet=0):
     return _rows(content)
 
 
+def ishares_holdings_url(product):
+    """Resolve a US product URL, checking its portfolio ID against the catalog."""
+    ident = str(product.get("provider_product_id", ""))
+    if not ident.isdigit():
+        raise SourceError("Missing iShares product ID")
+    page = product.get("productPageUrl")
+    if isinstance(page, str) and page.strip():
+        parsed = urlsplit(urljoin("https://www.ishares.com", page))
+        match = re.fullmatch(r"/us/products/(\d+)(?:/[^/]+)?/?", parsed.path)
+        if (parsed.scheme != "https" or parsed.netloc != "www.ishares.com"
+                or not match or match.group(1) != ident):
+            raise SourceError("Unexpected iShares product page URL")
+        return f"https://www.ishares.com{parsed.path.rstrip('/')}/latest-holdings.csv"
+    return f"https://www.ishares.com/us/products/{ident}/fund/latest-holdings.csv"
+
+
 def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
                    as_of=None, symbol_column=None, weight_column=None,
                    asset_class_column=None, sheet=0, fetch=download, refresh=False, offline=False):
@@ -147,6 +164,12 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
     if file is None and url is None:
         if provider == "ishares" and symbol == "IVV":
             url = IVV_URL
+        elif provider == "ishares":
+            catalog = fetch_catalog(provider="ishares", authorized=authorized, offline=offline)
+            matches = catalog[catalog["symbol"].eq(symbol)]
+            if len(matches) != 1:
+                raise SourceError(f"iShares fund not in catalog: {symbol}")
+            url = ishares_holdings_url(matches.iloc[0].to_dict())
         elif provider == "spdr":
             if not re.fullmatch(r"[A-Z0-9]+", symbol):
                 raise SourceError("Unsupported SPDR fund ticker")

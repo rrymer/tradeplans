@@ -59,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--min-as-of", help="Earliest acceptable holdings date YYYY-MM-DD")
 
     bulk = fund_commands.add_parser("refresh-holdings", help="Populate cached ETF holdings")
-    bulk.add_argument("--provider", choices=["spdr"], default="spdr")
+    bulk.add_argument("--provider", choices=["spdr", "ishares"], default="spdr")
     bulk.add_argument("--authorized", action="store_true", help="Confirm permission for remote retrieval")
     bulk.add_argument("--offline", action="store_true")
     bulk.add_argument("--refresh", action="store_true", help="Redownload existing snapshots")

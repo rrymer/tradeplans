@@ -197,30 +197,54 @@ def _eligible_listings(*, offline):
     return set(listed.loc[~listed["etf"], "symbol"])
 
 
-def _load_spdr_holdings(store, symbol, *, authorized, offline, refresh,
-                        min_as_of, eligible):
-    fund = store.get(symbol)
-    if fund["source"] != "State Street":
-        raise ETFError(f"No automatic holdings adapter for {fund['source']}")
-    frame = fetch_holdings(symbol, provider="spdr", authorized=authorized,
-                           offline=offline, refresh=refresh)
+def _load_issuer_holdings(store, symbol, *, authorized, offline, refresh,
+                          min_as_of, eligible, product=None):
+    fund = None
+    try:
+        fund = store.get(symbol)
+    except ETFError:
+        if product is None:
+            raise
+    provider = "ishares" if product is not None or (fund and fund["source"] == "iShares") else "spdr"
+    if fund is not None and fund["source"] != ("iShares" if provider == "ishares" else "State Street"):
+        raise ETFError(f"Conflicting issuer for {symbol}")
+    options = {}
+    if product is not None:
+        options["url"] = ishares_holdings_url(product)
+    frame = fetch_holdings(symbol, provider=provider, authorized=authorized,
+                           offline=offline, refresh=refresh, **options)
     stamp = frame["as_of"].iloc[0]
     if min_as_of is not None and stamp < min_as_of:
         raise ETFError(f"Stale issuer holdings for {symbol}")
-    if "Local Currency" not in frame or "Identifier" not in frame:
-        raise ETFError("Missing SPDR holdings identity fields")
-    matched = frame[frame["provider_symbol"].isin(eligible)
-                    & frame["Local Currency"].eq("USD")]
+    if provider == "spdr":
+        if "Local Currency" not in frame or "Identifier" not in frame:
+            raise ETFError("Missing SPDR holdings identity fields")
+        matched = frame[frame["provider_symbol"].isin(eligible)
+                        & frame["Local Currency"].eq("USD")]
+    else:
+        # iShares reports explicit asset class. Require US security identity,
+        # not just a matching ticker on an unrelated overseas exchange.
+        if "ISIN" not in frame:
+            raise ETFError("Missing iShares ISIN column")
+        matched = frame[frame["provider_symbol"].isin(eligible)
+                        & frame["asset_class"].astype(str).str.strip().str.casefold().eq("equity")
+                        & frame["ISIN"].astype(str).str.startswith("US")]
     if matched.empty:
         raise ETFError("No matching US listed securities in holdings report")
     members = [(ticker, None if pd.isna(weight) else float(weight))
                for ticker, weight in zip(matched["provider_symbol"], matched["weight"])]
     # Keep the last good snapshot if a provider serves an older file.
+    if fund is None:
+        # Catalog has no common report date. Register the fund identity only
+        # once a dated issuer holdings report has been obtained.
+        store.register(symbol, source="iShares", issuer="iShares",
+                       name=product["name"], as_of=stamp)
+        fund = store.get(symbol)
     prior = store.db.execute("SELECT as_of FROM watchlists WHERE id=?",
                              (fund["holdings_watchlist_id"],)).fetchone()
     if prior is not None and prior["as_of"] and prior["as_of"] > stamp:
         raise ETFError(f"Issuer holdings older than cached snapshot for {symbol}")
-    store.replace_holdings(symbol, members, source="State Street (US listed security projection)",
+    store.replace_holdings(symbol, members, source=("iShares (US listed equity projection)" if provider == "ishares" else "State Street (US listed security projection)"),
                            as_of=stamp)
     result = store.holdings(symbol, min_as_of=min_as_of)
     result.attrs["excluded_rows"] = len(frame) - len(matched)
@@ -242,7 +266,7 @@ def holdings(symbol, *, min_as_of=None, path=None, authorized=False,
                 return store.holdings(symbol, min_as_of=min_as_of)
             except ETFError:
                 pass
-        return _load_spdr_holdings(store, symbol, authorized=authorized,
+        return _load_issuer_holdings(store, symbol, authorized=authorized,
             offline=offline, refresh=refresh or (min_as_of is not None and not offline),
             min_as_of=min_as_of, eligible=_eligible_listings(offline=offline))
 
@@ -258,8 +282,8 @@ def refresh_all_holdings(*, provider="spdr", authorized=False, offline=False,
     """
     from tradeplans.analytics.symbols import SourceError
     from zipfile import BadZipFile
-    if provider != "spdr":
-        raise ValueError("Bulk holdings ingestion currently supports spdr")
+    if provider not in {"spdr", "ishares"}:
+        raise ValueError("Bulk holdings ingestion supports spdr and ishares")
     if refresh and (offline or not authorized):
         raise ValueError("Refresh requires authorized online retrieval")
     if not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0:
@@ -269,24 +293,30 @@ def refresh_all_holdings(*, provider="spdr", authorized=False, offline=False,
     if min_as_of is not None:
         min_as_of = date.fromisoformat(min_as_of).isoformat()
     offline = offline or not authorized
-    with ETFStore(path) as store:
-        _bootstrap_catalog(store, path)
-        available = store.list()
-    available = available.loc[available.source.eq("State Street"), "symbol"].tolist()
-    if not available and not offline:
-        refresh_catalog(provider=provider, authorized=authorized, path=path)
+    products = {}
+    if provider == "ishares":
+        catalog = fetch_catalog(provider="ishares", authorized=authorized, offline=offline)
+        products = {row["symbol"]: row for row in catalog.to_dict("records")}
+        available = sorted(products)
+    else:
         with ETFStore(path) as store:
-            frame = store.list()
-        available = frame.loc[frame.source.eq("State Street"), "symbol"].tolist()
+            _bootstrap_catalog(store, path)
+            available = store.list()
+        available = available.loc[available.source.eq("State Street"), "symbol"].tolist()
+        if not available and not offline:
+            refresh_catalog(provider=provider, authorized=authorized, path=path)
+            with ETFStore(path) as store:
+                frame = store.list()
+            available = frame.loc[frame.source.eq("State Street"), "symbol"].tolist()
     if not available:
-        raise ETFError("No registered SPDR funds; import the catalog first")
+        raise ETFError(f"No {provider} funds; import the catalog first")
     if symbols is not None:
         if isinstance(symbols, str):
             symbols = [symbols]
         requested = dict.fromkeys(_required(s, "Symbol").upper() for s in symbols)
         missing = sorted(set(requested) - set(available))
         if missing:
-            raise ValueError(f"Funds not in SPDR catalog: {', '.join(missing)}")
+            raise ValueError(f"Funds not in {provider} catalog: {', '.join(missing)}")
         available = sorted(requested)
     records = []
     eligible = None
@@ -308,9 +338,9 @@ def refresh_all_holdings(*, provider="spdr", authorized=False, offline=False,
                     if attempted and not offline and delay:
                         time.sleep(delay)
                     attempted = True
-                    cached = _load_spdr_holdings(store, symbol, authorized=authorized,
+                    cached = _load_issuer_holdings(store, symbol, authorized=authorized,
                         offline=offline, refresh=refresh or (min_as_of is not None and not offline),
-                        min_as_of=min_as_of, eligible=eligible)
+                        min_as_of=min_as_of, eligible=eligible, product=products.get(symbol))
                     outcome["status"] = "loaded"
                     outcome["excluded_rows"] = cached.attrs.get("excluded_rows")
                 outcome["as_of"] = cached["as_of"].iloc[0]
@@ -342,7 +372,7 @@ def containing(symbol, *, path=None):
 
 
 # Explicit file/remote adapters; no download on import.
-from tradeplans.analytics.etf_sources import fetch_catalog, fetch_holdings
+from tradeplans.analytics.etf_sources import fetch_catalog, fetch_holdings, ishares_holdings_url
 
 
 # Explicit benchmark crosswalk, not a constituent classification or licensed GICS feed.
