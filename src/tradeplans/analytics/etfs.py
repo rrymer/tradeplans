@@ -100,18 +100,41 @@ class ETFStore(WatchlistStore):
             self.db)
 
     def list(self, *, industry=None, sector=None, taxonomy=None):
-        filters = [(k,_required(v,k)) for k,v in
-                   (("industry",industry),("sector",sector),("taxonomy",taxonomy)) if v is not None]
+        filters = []
+        for field, value in (("industry", industry), ("sector", sector),
+                             ("taxonomy", taxonomy)):
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field} must be a nonempty string")
+            filters.append((field, value.strip()))
+        if filters:
+            if not self.db.execute("SELECT 1 FROM etf_focus LIMIT 1").fetchone():
+                raise ETFError("ETF focus catalog is unpopulated; import issuer classifications first")
+            # Validate each dimension independently. A valid combination may
+            # legitimately return no funds, which is not an exception.
+            for field, value in filters:
+                valid = [row[0] for row in self.db.execute(
+                    f"SELECT DISTINCT {field} FROM etf_focus "
+                    f"WHERE {field} IS NOT NULL AND TRIM({field}) != '' "
+                    f"ORDER BY {field} COLLATE NOCASE")]
+                if any(value.casefold() == item.casefold() for item in valid):
+                    continue
+                hint = ""
+                if field in {"industry", "sector"}:
+                    other = "sector" if field == "industry" else "industry"
+                    match = self.db.execute(
+                        f"SELECT {other} FROM etf_focus WHERE {other} = ? COLLATE NOCASE LIMIT 1",
+                        (value,)).fetchone()
+                    if match:
+                        hint = f" Use {other}={match[0]!r} instead."
+                options = ", ".join(valid) or "(none cached)"
+                raise ValueError(f"Unknown {field}: {value!r}.{hint} Available {field} values: {options}")
         base = "SELECT i.symbol,i.name,i.exchange,e.source,e.as_of,e.issuer,e.expense_ratio FROM etf_catalog e JOIN instruments i ON i.id=e.instrument_id"
         if filters:
             where = " AND ".join(f"f.{k} = ? COLLATE NOCASE" for k,_ in filters)
             base += " WHERE EXISTS (SELECT 1 FROM etf_focus f WHERE f.instrument_id=e.instrument_id AND "+where+")"
-        result = pd.read_sql_query(base+" ORDER BY i.symbol",self.db,params=[v for _,v in filters])
-        if filters and result.empty:
-            if not self.db.execute("SELECT 1 FROM etf_focus LIMIT 1").fetchone():
-                raise ETFError("ETF focus catalog is unpopulated; import issuer classifications first")
-            raise ETFError("No cached ETF focus matches the requested classification")
-        return result
+        return pd.read_sql_query(base+" ORDER BY i.symbol",self.db,params=[v for _,v in filters])
 
     def get(self, symbol):
         fund = self._fund(symbol)

@@ -46,3 +46,6 @@ On an empty focus cache, public industries/list/get also attempt to import the e
 
 
 SPDR holdings use the issuer's per-symbol XLSX endpoint and observed metadata. holdings('XLF', authorized=True) downloads on cache miss and persists a US-listed non-ETF USD security projection (exact ticker matches to Nasdaq directories). This is not a full portfolio or authoritative common-stock classification. Raw reports retain source rows. Reverse lookup is limited to imported snapshots. Workbook footer and complete coverage have not been verified.
+
+
+Classification filters are case-insensitive and validated against cached nonblank values. Unknown or misplaced values raise plain ValueError with available choices and a sector/industry hint when applicable. Valid filters with no joint match return an empty DataFrame. An unpopulated focus cache raises ETFError.

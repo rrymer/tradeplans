@@ -34,3 +34,27 @@ class CatalogImportTests(unittest.TestCase):
             with self.assertRaises(etfs.ETFError):
                 etfs.import_catalog(bad,provider="spdr",path=path)
             self.assertEqual(etfs.list(path=path).symbol.tolist(),["OTHER","XLF","XRT"])
+
+    def test_classification_argument_validation(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(database, "legacy_db_path", return_value=Path(tmp)/"missing"):
+            path = Path(tmp)/"db.sqlite3"
+            with etfs.ETFStore(path) as store:
+                with self.assertRaises(etfs.ETFError):
+                    store.list(industry="Retail")
+                store.register("XRT", source="fixture", as_of="2026-12-07")
+                store.register("XLK", source="fixture", as_of="2026-12-07")
+                store.set_focus("XRT", taxonomy="fixture", source="fixture",
+                                sector="Consumer Discretionary", industry="Retail", as_of="2026-12-07")
+                store.set_focus("XLK", taxonomy="fixture", source="fixture",
+                                sector="Information Technology", as_of="2026-12-07")
+                with self.assertRaisesRegex(ValueError, "Use sector=") as caught:
+                    store.list(industry="Information Technology")
+                self.assertIs(type(caught.exception), ValueError)
+                with self.assertRaisesRegex(ValueError, "Unknown industry") as caught:
+                    store.list(industry="Communications")
+                self.assertIs(type(caught.exception), ValueError)
+                with self.assertRaises(ValueError) as caught:
+                    store.list(industry="")
+                self.assertIs(type(caught.exception), ValueError)
+                self.assertEqual(store.list(industry=" retail ").symbol.tolist(), ["XRT"])
+                self.assertTrue(store.list(industry="Retail", sector="Information Technology").empty)
