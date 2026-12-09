@@ -115,3 +115,34 @@ class IssuerTests(unittest.TestCase):
             self.assertEqual(catalog.as_of.tolist(), ["2026-12-07"])
             with self.assertRaisesRegex(SourceError, "Catalog report date differs"):
                 etfs.fetch_catalog(provider="spdr", file=file, as_of="2026-12-08")
+
+    def test_ishares_catalog_json_cache(self):
+        import json
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from tradeplans import conf
+        from tradeplans.analytics.etf_sources import CATALOG_URLS
+        from tradeplans.analytics.symbols import Download
+        payload = {"123": {"productType": "ISHARES_FUND_DATA",
+            "productView": ["etf"], "localExchangeTicker": "ABC",
+            "fundName": "Example ETF", "aladdinAssetClass": "Equity",
+            "ter": {"d": "0.03%", "r": 0.03},
+            "navAmountAsOf": {"d": "Dec 07, 2026", "r": 20261207}},
+            "456": {"productType": "ISHARES_FUND_DATA", "productView": ["mutual"]}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(conf, "ENV_DIR", Path(tmp)):
+            fetch = Mock(return_value=Download("iShares", CATALOG_URLS["ishares"],
+                         datetime.now(timezone.utc), json.dumps(payload).encode()))
+            frame = etfs.fetch_catalog(provider="ishares", authorized=True, fetch=fetch)
+            self.assertEqual(frame.symbol.tolist(), ["ABC"])
+            self.assertEqual(frame.provider_product_id.tolist(), ["123"])
+            self.assertEqual(frame.ter_raw.tolist(), [.03])
+            self.assertTrue(frame.as_of.isna().all())
+            self.assertEqual(frame.navAmountAsOf_raw.tolist(), [20261207])
+            cached = etfs.fetch_catalog(provider="ishares", offline=True)
+            self.assertEqual(cached.symbol.tolist(), ["ABC"])
+            fetch.assert_called_once_with("iShares", CATALOG_URLS["ishares"])
+            fetch.return_value = Download("iShares", CATALOG_URLS["ishares"],
+                         datetime.now(timezone.utc), b"{}")
+            with self.assertRaises(SourceError):
+                etfs.fetch_catalog(provider="ishares", authorized=True, refresh=True, fetch=fetch)
+            self.assertEqual(etfs.fetch_catalog(provider="ishares", offline=True).symbol.tolist(), ["ABC"])

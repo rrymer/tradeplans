@@ -27,3 +27,6 @@ Remote issuer downloads are cached after successful parsing under the selected e
 
 
 The SPDR workbook adapter uses the observed two-row header (Ticker, Name, As of**), flattens grouped return periods, strips trailing registered/trademark marks only from normalized symbols, and preserves original provider fields. Omit as_of to use the actual report date; an explicit as_of asserts the report date, not a historical query. Total Returns as of Date remains separate. Workbook footer structure has not yet been verified.
+
+
+The iShares default catalog URL is the US JSON product screener. ETF rows retain provider product IDs, source display and raw metric values, and individual metric dates. The response has no established unified report date, so as_of is null; omit the as_of argument. Raw JSON is cached only after validation. Endpoint/schema are based on public third-party documentation, not a verified live response from this environment. See https://github.com/Query-farm/vgi-etf-ishares for the endpoint reference. Direxion default HTML ingestion remains unfinished.

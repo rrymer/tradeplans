@@ -1,5 +1,6 @@
 """Explicit issuer file adapters. No implicit network requests or rights assumptions."""
 import csv
+import json
 from datetime import date, datetime
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -16,7 +17,11 @@ CATALOG_PAGES = {
 }
 CATALOG_URLS = {
     "spdr": "https://www.ssga.com/library-content/products/fund-data/etfs/us/spdr-product-data-us-en.xlsx",
-    "ishares": CATALOG_PAGES["ishares"],
+    "ishares": (
+        "https://www.ishares.com/us/product-screener/product-screener-v3.1.jsn"
+        "?dcrPath=/templatedata/config/product-screener-v3/data/en/us-ishares/"
+        "ishares-product-screener-backend-config&siteEntryPassthrough=true"
+    ),
     "direxion": CATALOG_PAGES["direxion"],
 }
 IVV_URL = "https://www.ishares.com/us/products/239726/ishares-core-s-p-500-etf/latest-holdings.csv"
@@ -196,23 +201,83 @@ def _spdr_catalog_rows(rows):
     return rows
 
 
+def _ishares_value(value):
+    if isinstance(value, dict):
+        value = value.get("d", value.get("r"))
+    if isinstance(value, str):
+        value = value.strip()
+        if value in {"", "-"}:
+            return None
+    return value
+
+
+def _ishares_catalog(content, *, as_of=None):
+    """Decode the US screener, retaining the source's individual metric dates."""
+    try:
+        payload = json.loads(content)
+    except (ValueError, UnicodeError) as exc:
+        raise SourceError("Invalid iShares catalog JSON") from exc
+    if not isinstance(payload, dict):
+        raise SourceError("Expected iShares catalog object keyed by portfolio ID")
+    records = []
+    for key, product in payload.items():
+        if not isinstance(product, dict) or product.get("productType") != "ISHARES_FUND_DATA":
+            continue
+        views = product.get("productView")
+        if not isinstance(views, list):
+            raise SourceError("Missing iShares product view")
+        if "etf" not in [str(view).lower() for view in views]:
+            continue
+        ticker = _ishares_value(product.get("localExchangeTicker"))
+        name = _ishares_value(product.get("fundName"))
+        identifier = product.get("portfolioId", key)
+        if isinstance(identifier, dict):
+            identifier = identifier.get("r", identifier.get("d"))
+        if not isinstance(ticker, str) or not isinstance(name, str):
+            raise SourceError("Missing iShares fund identity")
+        if not str(identifier).isdigit():
+            raise SourceError("Invalid iShares portfolio ID")
+        row = {field: _ishares_value(value) for field, value in product.items()}
+        for field, value in product.items():
+            if isinstance(value, dict) and "r" in value:
+                row[field + "_raw"] = value["r"]
+        row.update(symbol=ticker.upper(), provider_symbol=ticker, name=name,
+                   provider_product_id=str(identifier), source="iShares")
+        # Screener is a collection of metrics with separate dates, not one
+        # report dated by NAV. Never fabricate a unified report date.
+        row["as_of"] = None
+        records.append(row)
+    if not records:
+        raise SourceError("No iShares ETF records in catalog")
+    frame = pd.DataFrame(records)
+    if frame.symbol.duplicated().any() or frame.provider_product_id.duplicated().any():
+        raise SourceError("Duplicate iShares fund identity")
+    if as_of is not None:
+        raise SourceError("iShares screener has no unified report date; omit as_of")
+    return frame
+
+
 def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of=None,
                   symbol_column="Ticker", name_column=None, sheet=0, fetch=download,
                   refresh=False, offline=False):
     """Parse an issuer export with explicit column mapping and report date.
 
-    Default SPDR URL is a workbook. iShares and Direxion default URLs are
-    HTML directories and require a separate HTML adapter (not yet supported).
+    Default SPDR URL is a workbook, iShares is a JSON screener.\n    Direxion HTML adapter is not yet supported.
     """
     _source(provider)
     if file is None and url is None:
         url = CATALOG_URLS[provider]
-        if provider != "spdr":
+        if provider == "direxion":
             raise SourceError(f"{provider} catalog URL: {url}; HTML adapter not implemented")
     if name_column is None:
         name_column = "Name"
     content, destination = _bytes(provider, file, url, authorized=authorized, fetch=fetch,
                                   refresh=refresh, offline=offline)
+    if provider == "ishares" and (content.lstrip().startswith(b"{") or url == CATALOG_URLS["ishares"]):
+        frame = _ishares_catalog(content, as_of=as_of)
+        if destination is not None:
+            publish(destination, content)
+        return frame
     rows = _read(content, sheet=sheet)
     if provider == "spdr":
         rows = _spdr_catalog_rows(rows)
