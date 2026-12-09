@@ -14,6 +14,11 @@ CATALOG_PAGES = {
     "ishares": "https://www.ishares.com/us/products/etf-investments",
     "direxion": "https://www.direxion.com/all-etfs",
 }
+CATALOG_URLS = {
+    "spdr": "https://www.ssga.com/library-content/products/fund-data/etfs/us/spdr-product-data-us-en.xlsx",
+    "ishares": CATALOG_PAGES["ishares"],
+    "direxion": CATALOG_PAGES["direxion"],
+}
 IVV_URL = "https://www.ishares.com/us/products/239726/ishares-core-s-p-500-etf/latest-holdings.csv"
 
 
@@ -147,9 +152,20 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
 
 
 def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of,
-                  symbol_column="Ticker", name_column="Name", sheet=0, fetch=download,
+                  symbol_column="Ticker", name_column=None, sheet=0, fetch=download,
                   refresh=False, offline=False):
-    """Parse an issuer export with explicit column mapping and report date."""
+    """Parse an issuer export with explicit column mapping and report date.
+
+    Default SPDR URL is a workbook. iShares and Direxion default URLs are
+    HTML directories and require a separate HTML adapter (not yet supported).
+    """
+    _source(provider)
+    if file is None and url is None:
+        url = CATALOG_URLS[provider]
+        if provider != "spdr":
+            raise SourceError(f"{provider} catalog URL: {url}; HTML adapter not implemented")
+    if name_column is None:
+        name_column = "Fund Name" if provider == "spdr" else "Name"
     content, destination = _bytes(provider, file, url, authorized=authorized, fetch=fetch,
                                   refresh=refresh, offline=offline)
     frame, _ = _table(_read(content, sheet=sheet), symbol_column=symbol_column)
