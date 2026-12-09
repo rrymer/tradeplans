@@ -1,6 +1,8 @@
 """Read-only security symbol directory and reference-data helpers."""
 from dataclasses import asdict, dataclass, fields
+import builtins
 import csv
+import json
 from datetime import date, datetime, timezone
 from io import StringIO
 from zoneinfo import ZoneInfo
@@ -92,7 +94,7 @@ def parse_directory(document: Download, filename: str) -> Directory:
     if not nasdaq:
         required |= {"NASDAQ Symbol", "CQS Symbol"}
     try:
-        rows = list(csv.reader(StringIO(document.content.decode("utf-8-sig")),
+        rows = builtins.list(csv.reader(StringIO(document.content.decode("utf-8-sig")),
                                delimiter="|", strict=True))
         header, *body, footer = rows
         if not required.issubset(header) or len(header) != len(set(header)):
@@ -179,3 +181,111 @@ def fetch_listed_products(report_date: date, *, fetch=download) -> Download:
         raise ValueError("A report date is required")
     return fetch("OCC", URL, params={"reportDate": report_date.strftime("%Y%m%d"),
                                      "format": "xml"})
+
+
+# Nasdaq stock screener (company classifications, not ETF investment focus).
+SCREENER_URL = "https://api.nasdaq.com/api/screener/stocks"
+SCREENER_SOURCE = "Nasdaq Stock Screener"
+SCREENER_TAXONOMY = "nasdaq-screener"
+
+
+def parse_screener(document):
+    """Validate an untruncated response and retain source fields unchanged."""
+    try:
+        payload = json.loads(document.content)
+        data = payload["data"]
+        rows = data["table"]["rows"]
+        total = int(data["totalrecords"])
+        if not isinstance(rows, builtins.list) or not rows or len(rows) != total:
+            raise ValueError("empty or incomplete screener response")
+        if any(not isinstance(row, dict) or not {"symbol", "name", "sector", "industry"}.issubset(row)
+               for row in rows):
+            raise ValueError("missing screener fields")
+        frame = pd.DataFrame(rows)
+        if any(not isinstance(v, str) or not v.strip() for v in frame["symbol"]):
+            raise ValueError("invalid ticker")
+        frame["symbol"] = frame["symbol"].str.strip().str.upper()
+        if frame.symbol.duplicated().any():
+            raise ValueError("duplicate ticker")
+        for field in ("sector", "industry"):
+            frame[field] = frame[field].map(
+                lambda v: v.strip() if isinstance(v, str) and v.strip() not in {"", "-", "N/A"} else None)
+        frame["source"] = SCREENER_SOURCE
+        frame["taxonomy"] = SCREENER_TAXONOMY
+        frame["retrieved_at"] = document.retrieved_at
+        # The response has no established classification effective date.
+        frame["as_of"] = None
+        return frame
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise SourceError(f"Invalid Nasdaq screener response: {exc}") from exc
+
+
+def fetch_screener(*, exchange=None, authorized=False, refresh=False,
+                   offline=False, fetch=download):
+    """Fetch all rows for the selected exchange, or all exchanges by default."""
+    from tradeplans.analytics.catalogs import cache_path, publish
+    if exchange is not None:
+        if not isinstance(exchange, str) or exchange.lower() not in {"nasdaq", "nyse", "amex"}:
+            raise ValueError("exchange must be nasdaq, nyse, amex or None")
+        exchange = exchange.lower()
+    if refresh and (offline or not authorized):
+        raise ValueError("Refresh requires authorized online retrieval")
+    cache = cache_path("nasdaq", f"screener-{exchange or 'all'}.json")
+    if cache.is_file() and not refresh:
+        return parse_screener(Download(SCREENER_SOURCE, SCREENER_URL,
+            datetime.fromtimestamp(cache.stat().st_mtime, timezone.utc), cache.read_bytes()))
+    if offline or not authorized:
+        raise SourceError("No cached Nasdaq screener; authorize retrieval first")
+    params = {"tableonly": "true", "limit": 10000}
+    if exchange:
+        params["exchange"] = exchange
+    document = fetch(SCREENER_SOURCE, SCREENER_URL, params=params)
+    frame = parse_screener(document)
+    publish(cache, document.content)
+    return frame
+
+
+def fetch_classifications(**kwargs):
+    """Company classification projection with explicit source provenance."""
+    return fetch_screener(**kwargs)[["symbol", "name", "sector", "industry",
+                                     "taxonomy", "source", "as_of", "retrieved_at"]].copy()
+
+
+def refresh_classifications(*, path=None, authorized=False, refresh=False, offline=False):
+    """Join the full screener to the security directory and persist exact matches."""
+    from tradeplans.store.watchlists import WatchlistStore
+    offline = offline or not authorized
+    frame = fetch_classifications(authorized=authorized, refresh=refresh, offline=offline)
+    listings = fetch_listings(offline=offline)
+    eligible = listings.loc[~listings.etf, ["symbol"]].drop_duplicates()
+    matched = frame.merge(eligible, on="symbol", validate="one_to_one")
+    with WatchlistStore(path) as store, store.db:
+        store.db.execute("BEGIN IMMEDIATE")
+        for row in matched.to_dict("records"):
+            ident = store._instrument(row["symbol"], "EQUITY", name=row["name"])
+            store.db.execute(
+                "INSERT INTO instrument_classifications "
+                "(instrument_id,taxonomy,source,sector,industry,as_of) VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(instrument_id,taxonomy,source) DO UPDATE SET "
+                "sector=excluded.sector,industry=excluded.industry,as_of=excluded.as_of",
+                (ident, SCREENER_TAXONOMY, SCREENER_SOURCE, row["sector"], row["industry"], None))
+    matched.attrs["screener_rows"] = len(frame)
+    matched.attrs["matched_rows"] = len(matched)
+    return matched
+
+
+def list(*, sector=None, industry=None, path=None):
+    """Query locally imported Nasdaq company classifications."""
+    from tradeplans.store.watchlists import WatchlistStore
+    sql = ("SELECT i.symbol,i.name,i.exchange,c.sector,c.industry,c.taxonomy,c.source,c.as_of "
+           "FROM instrument_classifications c JOIN instruments i ON i.id=c.instrument_id "
+           "WHERE c.taxonomy=? AND c.source=?")
+    params = [SCREENER_TAXONOMY, SCREENER_SOURCE]
+    for field, value in (("sector", sector), ("industry", industry)):
+        if value is not None:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field} must be a nonempty string")
+            sql += f" AND c.{field} = ? COLLATE NOCASE"
+            params.append(value.strip())
+    with WatchlistStore(path) as store:
+        return pd.read_sql_query(sql + " ORDER BY i.symbol", store.db, params=params)

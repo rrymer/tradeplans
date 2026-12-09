@@ -57,3 +57,6 @@ is in-memory only; fetch_listings downloads both files. No database writes.
 
 
 Catalog files are stored under the selected environment's catalogs/ directory. `tradeplans init --catalogs` or `tradeplans db init --catalogs` downloads missing Nasdaq directories. Ordinary init creates the directory offline. `fetch_listings()` is cache-first; use `refresh=True` to redownload and `offline=True` for cache-only access. Cached files are published after validation. No automatic issuer collection is enabled pending verified URLs and permissions.
+
+
+Nasdaq stock screener: `symbols.fetch_screener(authorized=True)` caches the full response; `exchange='nyse'`, `'nasdaq'` or `'amex'` selects separate caches. `symbols.refresh_classifications(authorized=True)` joins exact non-ETF directory tickers and upserts company classifications under `nasdaq-screener`. `symbols.list(sector='Technology')` queries the local database. The source's own taxonomy is retained; no SIC/GICS conversion or ETF focus inferred. Retrieval timestamp is not an effective classification date. Truncated responses are rejected. Automated use requires provider permission.
