@@ -1,4 +1,4 @@
--- Current schema, version 3. Keep synchronized with migrations.
+-- Current schema, version 4. Keep synchronized with migrations.
 CREATE TABLE positions (
     id TEXT PRIMARY KEY,
     instrument_key TEXT NOT NULL,

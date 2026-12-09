@@ -31,8 +31,8 @@ class WatchlistTests(unittest.TestCase):
             db.execute("INSERT INTO strategy_instance(instance_id,definition_hash,account_key,active_step_key) "
                        "VALUES ('s','hash','account','entry')")
             db.commit()
-        self.assertEqual(database.migrate(self.path), 3)
-        self.assertEqual(database.migrate(self.path), 3)
+        self.assertEqual(database.migrate(self.path), database.SCHEMA_VERSION)
+        self.assertEqual(database.migrate(self.path), database.SCHEMA_VERSION)
         with closing(database.connect(self.path)) as db:
             for table in ("positions", "pending_orders", "strategy_instance"):
                 self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 1)

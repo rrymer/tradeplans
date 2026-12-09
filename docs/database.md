@@ -1,6 +1,6 @@
 # SQLite schema
 
-Current version: **3** (SQLite PRAGMA user_version). The authoritative SQL
+Current version: **4** (SQLite PRAGMA user_version). The authoritative SQL
 is [schema.sql](../src/tradeplans/store/schema/schema.sql). Migration 001 creates
 the same layout for empty databases or adopts a validated legacy version 0
 database without changing its records. Migration 002 adds durable strategy execution tables while preserving the legacy account position cache.
@@ -53,7 +53,7 @@ Migration SQL executes inside BEGIN IMMEDIATE and updates user_version in
 the same transaction; errors roll back both DDL and the version. Never
 downgrade an unknown future version. Test migration against a realistic
 prior-version database and ensure packaged SQL resources are available.
-The validator recognizes the supported version 1, 2 and 3 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
+The validator recognizes the supported version 1, 2, 3 and 4 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
 
 
 ### Follow the execution journal
@@ -87,3 +87,7 @@ System lists reject manual add/remove through the persistence API. Provider refr
 and atomic replacement, CLI, import/export, classification filters and historical
 snapshots are not implemented in this phase. Empty system lists are not evidence
 of successful retrieval; inspect refresh metadata. No broker calls occur.
+
+## ETF metadata (version 4)
+
+Migration 004 adds `etf_catalog` and `etf_focus`, reusing instruments and system watchlists for holdings. See [ETF catalog](etfs.md). Existing version 3 development databases migrate in place.
