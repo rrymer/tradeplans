@@ -3,3 +3,21 @@
 The shared SQLite security master stores ETF identity as EQUITY; etf_catalog identifies funds. ETF focus is separate from constituent classifications. Holdings use system watchlists, with fractional weights and source/as-of metadata. Migration 004 adds the ETF tables without altering existing schema 3 records.
 
 Python: tradeplans.analytics.etfs exposes industries(), list(), get(), holdings(), containing(). CLI: tradeplans funds industries/list/show/holdings/containing. All queries are cache-only; no automatic provider requests. Use ETFStore.register, set_focus and replace_holdings to load caller-validated data. No authoritative taxonomy or issuer holdings provider has been verified or shipped. Reverse membership covers only cached funds; missing coverage is not a market-wide negative. Equity-symbol holdings only; not suitable for complete multi-asset fund accounting. No broker operations.
+
+## Issuer ingestion
+
+Use `fetch_holdings("IVV", provider="ishares", file="IVV.csv")` for an authorized local export.
+The verified iShares IVV CSV uses Market Weight (percent), not Notional Weight.
+For SPDR XLSX and Direxion CSV, provide actual symbol_column, weight_column,
+asset_class_column and as_of; the formats have not been verified against actual
+files. XLSX support requires optional openpyxl (uv run --with openpyxl).
+fetch_catalog accepts explicit issuer export files and column mapping.
+Remote URLs require authorized=True after checking permission; only the IVV URL
+is built in. Bulk ZIP ingestion and automatic product discovery are not implemented.
+No issuer terms have been established as permitting automated collection.
+
+Register the fund with ETFStore.register before calling refresh. Refresh requires
+complete=True and a verified symbol_map mapping provider tickers to US equity
+symbols. It stores only direct equity membership, not all fund assets or exposure.
+Raw DataFrames preserve derivative rows and signed market weights. Classifications
+must be explicitly sourced through set_focus; no automatic inference.

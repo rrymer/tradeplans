@@ -108,6 +108,8 @@ class ETFStore(WatchlistStore):
             base += " WHERE EXISTS (SELECT 1 FROM etf_focus f WHERE f.instrument_id=e.instrument_id AND "+where+")"
         result = pd.read_sql_query(base+" ORDER BY i.symbol",self.db,params=[v for _,v in filters])
         if filters and result.empty:
+            if not self.db.execute("SELECT 1 FROM etf_focus LIMIT 1").fetchone():
+                raise ETFError("ETF focus catalog is unpopulated; import issuer classifications first")
             raise ETFError("No cached ETF focus matches the requested classification")
         return result
 
@@ -170,3 +172,32 @@ def holdings(symbol, *, min_as_of=None, path=None):
 def containing(symbol, *, path=None):
     with ETFStore(path) as store:
         return store.containing(symbol)
+
+
+# Explicit file/remote adapters; no download on import.
+from tradeplans.analytics.etf_sources import fetch_catalog, fetch_holdings
+
+
+def refresh(symbol, *, provider, file=None, url=None, authorized=False,
+            path=None, symbol_map=None, complete=False, **kwargs):
+    """Persist a verified US direct-equity projection, never derivative exposure.
+
+    Caller confirms complete report and fund identity, and maps issuer tickers
+    to canonical US equity symbols. Non-equity rows are excluded explicitly.
+    """
+    if not complete or symbol_map is None:
+        raise ETFError("Confirm complete report and provide verified symbol mapping")
+    frame = fetch_holdings(symbol, provider=provider, file=file, url=url,
+                           authorized=authorized, **kwargs)
+    equities = frame[frame["asset_class"].astype(str).str.strip().str.casefold() == "equity"]
+    if equities.empty:
+        raise ETFError("No explicitly classified direct equity holdings")
+    members = []
+    for ticker, weight in zip(equities["provider_symbol"], equities["weight"]):
+        if ticker not in symbol_map:
+            raise ETFError(f"Unmapped issuer symbol: {ticker}")
+        members.append((symbol_map[ticker], float(weight)))
+    with ETFStore(path) as store:
+        store.replace_holdings(symbol, members, source=frame["source"].iloc[0],
+                               as_of=frame["as_of"].iloc[0])
+    return frame

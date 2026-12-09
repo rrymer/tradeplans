@@ -1,0 +1,147 @@
+"""Explicit issuer file adapters. No implicit network requests or rights assumptions."""
+import csv
+from datetime import date, datetime
+from io import BytesIO, StringIO
+from pathlib import Path
+import math
+import pandas as pd
+from tradeplans.analytics.symbols import download, SourceError
+
+ISSUERS = {"spdr": "State Street", "ishares": "iShares", "direxion": "Direxion"}
+CATALOG_PAGES = {
+    "spdr": "https://www.ssga.com/us/en/individual/resources/doc-viewer",
+    "ishares": "https://www.ishares.com/us/products/etf-investments",
+    "direxion": "https://www.direxion.com/all-etfs",
+}
+IVV_URL = "https://www.ishares.com/us/products/239726/ishares-core-s-p-500-etf/latest-holdings.csv"
+
+
+def _source(provider):
+    if provider not in ISSUERS:
+        raise SourceError(f"Unknown ETF provider: {provider}")
+    return ISSUERS[provider]
+
+
+def _bytes(provider, file=None, url=None, *, authorized=False, fetch=download):
+    source = _source(provider)
+    if (file is None) == (url is None):
+        raise SourceError("Supply exactly one local file or explicit download URL")
+    if file is not None:
+        return Path(file).read_bytes()
+    if not authorized:
+        raise SourceError("Remote retrieval requires confirmation of provider permission")
+    return fetch(source, url).content
+
+
+def _rows(content):
+    return list(csv.reader(StringIO(content.decode("utf-8-sig")), strict=True))
+
+
+def _date(value):
+    for fmt in ("%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(str(value).strip(), fmt).date().isoformat()
+        except ValueError:
+            pass
+    raise SourceError(f"Unrecognized holdings date: {value!r}")
+
+
+def _percent(value):
+    try:
+        result = float(str(value).strip().rstrip("%").replace(",", "")) / 100
+    except ValueError as exc:
+        raise SourceError(f"Invalid percentage: {value!r}") from exc
+    if not math.isfinite(result):
+        raise SourceError("Non-finite weight")
+    return result
+
+
+def _table(rows, *, symbol_column, weight_column=None):
+    required = {symbol_column} | ({weight_column} if weight_column else set())
+    for index, row in enumerate(rows):
+        header = [str(v).strip() for v in row]
+        if required.issubset(header):
+            if len(header) != len(set(header)):
+                raise SourceError("Duplicate header")
+            records = []
+            for record in rows[index + 1:]:
+                if not record or not any(str(v).strip() for v in record):
+                    break
+                if len(record) != len(header):
+                    raise SourceError("Incomplete issuer record")
+                records.append(dict(zip(header, record)))
+            if not records:
+                raise SourceError("No issuer records")
+            return pd.DataFrame(records), rows[:index]
+    raise SourceError(f"Missing issuer columns: {sorted(required)}")
+
+
+def _read(content, *, sheet=0):
+    if content.startswith(b"PK"):
+        try:
+            frame = pd.read_excel(BytesIO(content), sheet_name=sheet, header=None,
+                                  dtype=str, keep_default_na=False)
+        except ImportError as exc:
+            raise SourceError("XLSX requires openpyxl: uv run --with openpyxl") from exc
+        return frame.values.tolist()
+    return _rows(content)
+
+
+def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
+                   as_of=None, symbol_column=None, weight_column=None,
+                   asset_class_column=None, sheet=0, fetch=download):
+    """Return reported rows, preserving original columns and signed weights.
+
+    iShares CSV format is verified. For other issuers specify actual header
+    names after inspecting the export. Dates must be explicit or in metadata.
+    No inference from fund name, no exposure look-through.
+    """
+    source = _source(provider)
+    symbol = symbol.strip().upper()
+    if not symbol:
+        raise SourceError("Fund symbol required")
+    if file is None and url is None and provider == "ishares" and symbol == "IVV":
+        url = IVV_URL
+    content = _bytes(provider, file, url, authorized=authorized, fetch=fetch)
+    rows = _read(content, sheet=sheet)
+    if provider == "ishares":
+        symbol_column = symbol_column or "Ticker"
+        if weight_column is None:
+            weight_column = ("Market Weight" if any("Market Weight" in r for r in rows)
+                             else "Weight (%)")
+        asset_class_column = asset_class_column or "Asset Class"
+    if not symbol_column or not weight_column:
+        raise SourceError("Specify actual issuer symbol and percentage weight columns")
+    frame, preamble = _table(rows, symbol_column=symbol_column, weight_column=weight_column)
+    stamps = [_date(row[1]) for row in preamble if len(row) > 1
+              and str(row[0]).strip().lower() == "fund holdings as of"]
+    if as_of is None and not stamps:
+        raise SourceError("Supply the report as_of date; download time is not report time")
+    stamp = _date(as_of) if as_of is not None else stamps[0]
+    if any(value != stamp for value in stamps):
+        raise SourceError("Report date mismatch")
+    frame["provider_symbol"] = frame[symbol_column].astype(str).str.strip()
+    frame["weight"] = frame[weight_column].map(_percent)
+    frame["asset_class"] = (frame[asset_class_column] if asset_class_column
+                            else None)
+    frame["fund_symbol"] = symbol
+    frame["source"] = source
+    frame["as_of"] = stamp
+    return frame
+
+
+def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of,
+                  symbol_column="Ticker", name_column="Name", sheet=0, fetch=download):
+    """Parse an issuer export with explicit column mapping and report date."""
+    content = _bytes(provider, file, url, authorized=authorized, fetch=fetch)
+    frame, _ = _table(_read(content, sheet=sheet), symbol_column=symbol_column)
+    if name_column not in frame:
+        raise SourceError("Missing issuer fund name column")
+    frame["symbol"] = frame[symbol_column].astype(str).str.strip().str.upper()
+    frame["name"] = frame[name_column].astype(str).str.strip()
+    if (frame["symbol"].eq("").any() or frame["name"].eq("").any()
+            or frame["symbol"].duplicated().any()):
+        raise SourceError("Missing or duplicate fund identity")
+    frame["source"] = _source(provider)
+    frame["as_of"] = _date(as_of)
+    return frame
