@@ -85,7 +85,33 @@ class IssuerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "catalog.csv"
             file.write_text("Ticker,Fund Name,,,Return,Return\nABC,Example,,,1,2\n")
-            frame = etfs.fetch_catalog(provider="spdr", file=file, as_of="2026-12-08")
+            frame = etfs.fetch_catalog(provider="spdr", file=file, as_of="2026-12-08", name_column="Fund Name")
             self.assertEqual(frame.symbol.tolist(), ["ABC"])
             self.assertEqual(frame.name.tolist(), ["Example"])
             self.assertEqual(frame["Return.2"].tolist(), ["2"])
+
+    def test_spdr_two_level_workbook_header(self):
+        from tradeplans.analytics.etf_sources import _spdr_catalog_rows, _table
+        rows = [
+            ["Disclaimer"],
+            ["As of**", "Ticker", "Name", "Total Returns (Cumulative)", "",
+             "Total Returns (Annualized)", "", "Primary Index"],
+            ["", "", "", "1 Month", "YTD", "1 Year", "3 Year", ""],
+            ["Dec 07 2026", "GLD®", "Example Gold", "-2%", "3%", "4%", "5%", "Gold"],
+        ]
+        frame, _ = _table(_spdr_catalog_rows(rows), symbol_column="Ticker",
+                          name_column="Name", allow_duplicate_metadata=True)
+        self.assertEqual(frame.shape, (1, 8))
+        self.assertEqual(frame["Total Returns (Cumulative) / YTD"].tolist(), ["3%"])
+        self.assertEqual(frame["Total Returns (Annualized) / 3 Year"].tolist(), ["5%"])
+        with tempfile.TemporaryDirectory() as tmp:
+            import csv
+            file = Path(tmp) / "products.csv"
+            with file.open("w", newline="") as stream:
+                csv.writer(stream).writerows(rows)
+            catalog = etfs.fetch_catalog(provider="spdr", file=file)
+            self.assertEqual(catalog.symbol.tolist(), ["GLD"])
+            self.assertEqual(catalog.provider_symbol.tolist(), ["GLD®"])
+            self.assertEqual(catalog.as_of.tolist(), ["2026-12-07"])
+            with self.assertRaisesRegex(SourceError, "Catalog report date differs"):
+                etfs.fetch_catalog(provider="spdr", file=file, as_of="2026-12-08")

@@ -52,7 +52,7 @@ def _rows(content):
 
 
 def _date(value):
-    for fmt in ("%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%m/%d/%Y"):
+    for fmt in ("%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%m/%d/%Y"):
         try:
             return datetime.strptime(str(value).strip(), fmt).date().isoformat()
         except ValueError:
@@ -172,7 +172,31 @@ def fetch_holdings(symbol, *, provider, file=None, url=None, authorized=False,
     return frame
 
 
-def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of,
+def _spdr_catalog_rows(rows):
+    """Flatten the two-level header in the US SPDR product workbook."""
+    for i, row in enumerate(rows):
+        header = [str(value).strip() for value in row]
+        if not {"As of**", "Ticker", "Name"}.issubset(header):
+            continue
+        if i + 1 >= len(rows):
+            raise SourceError("Missing SPDR product rows")
+        sub = [str(value).strip() for value in rows[i + 1]]
+        if (len(sub) == len(header) and not sub[header.index("Ticker")]
+                and not sub[header.index("Name")]
+                and any(value in {"1 Month", "QTD", "YTD", "1 Year"} for value in sub)):
+            group = None
+            for j, value in enumerate(header):
+                if value:
+                    group = value if value.startswith("Total Returns (") else None
+                if sub[j]:
+                    header[j] = f"{group} / {sub[j]}" if group else (
+                        f"{value} / {sub[j]}" if value else sub[j])
+            return rows[:i] + [header] + rows[i + 2:]
+        return rows
+    return rows
+
+
+def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of=None,
                   symbol_column="Ticker", name_column=None, sheet=0, fetch=download,
                   refresh=False, offline=False):
     """Parse an issuer export with explicit column mapping and report date.
@@ -186,19 +210,33 @@ def fetch_catalog(*, provider, file=None, url=None, authorized=False, as_of,
         if provider != "spdr":
             raise SourceError(f"{provider} catalog URL: {url}; HTML adapter not implemented")
     if name_column is None:
-        name_column = "Fund Name" if provider == "spdr" else "Name"
+        name_column = "Name"
     content, destination = _bytes(provider, file, url, authorized=authorized, fetch=fetch,
                                   refresh=refresh, offline=offline)
-    frame, _ = _table(_read(content, sheet=sheet), symbol_column=symbol_column,
-                      name_column=name_column,
-                      allow_duplicate_metadata=True)
-    frame["symbol"] = frame[symbol_column].astype(str).str.strip().str.upper()
+    rows = _read(content, sheet=sheet)
+    if provider == "spdr":
+        rows = _spdr_catalog_rows(rows)
+    frame, _ = _table(rows, symbol_column=symbol_column,
+                      name_column=name_column, allow_duplicate_metadata=True)
+    frame["provider_symbol"] = frame[symbol_column].astype(str).str.strip()
+    frame["symbol"] = frame["provider_symbol"].str.upper()
+    if provider == "spdr":
+        frame["symbol"] = frame["symbol"].str.rstrip("®™").str.strip()
     frame["name"] = frame[name_column].astype(str).str.strip()
     if (frame["symbol"].eq("").any() or frame["name"].eq("").any()
             or frame["symbol"].duplicated().any()):
         raise SourceError("Missing or duplicate fund identity")
     frame["source"] = _source(provider)
-    frame["as_of"] = _date(as_of)
+    if provider == "spdr" and "As of**" in frame:
+        frame["as_of"] = frame["As of**"].map(_date)
+        # Report dates come from the actual file, not the download date.
+        # An explicit date is an assertion, not a historical-download selector.
+        if as_of is not None and not frame["as_of"].eq(_date(as_of)).all():
+            raise SourceError("Catalog report date differs from requested as_of; omit as_of for latest")
+    elif as_of is not None:
+        frame["as_of"] = _date(as_of)
+    else:
+        raise SourceError("No catalog report date; specify as_of")
     if destination is not None:
         publish(destination, content)
     return frame

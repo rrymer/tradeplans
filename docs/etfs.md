@@ -24,3 +24,6 @@ must be explicitly sourced through set_focus; no automatic inference.
 
 
 Remote issuer downloads are cached after successful parsing under the selected environment's catalogs/<provider>/ directory, keyed by URL. Subsequent calls use the cached file; refresh=True requests a new file, offline=True prohibits downloads. Authorization is still required for remote requests. No automatic issuer catalog discovery is available yet.
+
+
+The SPDR workbook adapter uses the observed two-row header (Ticker, Name, As of**), flattens grouped return periods, strips trailing registered/trademark marks only from normalized symbols, and preserves original provider fields. Omit as_of to use the actual report date; an explicit as_of asserts the report date, not a historical query. Total Returns as of Date remains separate. Workbook footer structure has not yet been verified.
