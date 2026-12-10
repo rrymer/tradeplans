@@ -743,3 +743,6 @@ point to a database outside its environment directory.
 accounts are unchanged unless separately configured; --submit can still place
 real orders. Do not use live execution for development testing. For different
 credentials, configure SCHWAB_KEYCHAIN_ACCOUNT or KEYCHAIN_ACCOUNT separately.
+
+
+Local equity watchlists: see [watchlist documentation](docs/watchlists.md).

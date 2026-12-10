@@ -45,6 +45,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force an access-token refresh using the stored refresh token",
     )
 
+    watch = commands.add_parser("watchlist", aliases=["watchlists"], help="Manage local equity watchlists")
+    watch_commands = watch.add_subparsers(dest="watchlist_command", required=True)
+    for action in ("list", "show", "create", "add", "remove", "delete", "import", "export", "group"):
+        sub = watch_commands.add_parser(action)
+        sub.add_argument("--json", action="store_true")
+        if action == "list":
+            sub.add_argument("--kind", choices=["user", "system"])
+        else:
+            sub.add_argument("name")
+        if action in ("add", "remove"):
+            sub.add_argument("symbols", nargs="+")
+        if action == "create":
+            sub.add_argument("symbols", nargs="*")
+        if action in ("import", "export"):
+            sub.add_argument("file")
+        if action == "show":
+            for field in ("sector", "industry", "taxonomy", "source"):
+                sub.add_argument("--" + field)
+        if action == "group":
+            sub.add_argument("--by", choices=["sector", "industry"], default="sector")
+            sub.add_argument("--taxonomy", required=True)
+            sub.add_argument("--source", required=True)
+
     funds = commands.add_parser("funds", help="Query the local ETF catalog")
     fund_commands = funds.add_subparsers(dest="funds_command", required=True)
     for name in ("industries", "list", "show", "holdings", "containing"):

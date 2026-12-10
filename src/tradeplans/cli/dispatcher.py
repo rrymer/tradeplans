@@ -11,6 +11,7 @@ from .errors import CommandError
 from .parser import build_parser
 from .commands import init
 from .commands import funds
+from .commands import watchlist
 from .commands import database
 from .commands import auth
 from .commands import positions
@@ -23,6 +24,8 @@ from .commands import dashboard
 _HANDLERS = {
     "init": init.run,
     "funds": funds.run,
+    "watchlist": watchlist.run,
+    "watchlists": watchlist.run,
     "db": database.run,
     "auth": auth.run,
     "positions": positions.run,
