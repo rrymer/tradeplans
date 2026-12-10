@@ -94,8 +94,8 @@ def _validate(response, symbol):
             raise ValueError("Invalid candle volume")
         if any(type(v) not in (int, float) or not math.isfinite(v) for v in values):
             raise ValueError("Invalid OHLC value")
-        o, h, l, c = values
-        if h < max(o,l,c) or l > min(o,c):
+        opening, high, low, closing = values
+        if high < max(opening, low, closing) or low > min(opening, closing):
             raise ValueError("Inconsistent OHLC values")
         record = (*values, volume)
         if stamp in rows and rows[stamp] != record:

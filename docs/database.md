@@ -1,6 +1,6 @@
 # SQLite schema
 
-Current version: **5** (SQLite PRAGMA user_version). The authoritative SQL
+Current version: **6** (SQLite PRAGMA user_version). The authoritative SQL
 is [schema.sql](../src/tradeplans/store/schema/schema.sql). Migration 001 creates
 the same layout for empty databases or adopts a validated legacy version 0
 database without changing its records. Migration 002 adds durable strategy execution tables while preserving the legacy account position cache.
@@ -53,7 +53,7 @@ Migration SQL executes inside BEGIN IMMEDIATE and updates user_version in
 the same transaction; errors roll back both DDL and the version. Never
 downgrade an unknown future version. Test migration against a realistic
 prior-version database and ensure packaged SQL resources are available.
-The validator recognizes the supported version 1, 2, 3, 4 and 5 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
+The validator recognizes the supported version 1, 2, 3, 4, 5 and 6 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
 
 
 ### Follow the execution journal
@@ -95,3 +95,7 @@ Migration 004 adds `etf_catalog` and `etf_focus`, reusing instruments and system
 ## Price history (version 5)
 
 Migration 005 adds instrument-level price_candles and price_history_refresh. See [time series](timeseries.md). Existing positions, orders, watchlists and ETF data are preserved.
+
+## Option history (version 6)
+
+Migration 006 adds option contracts, chain snapshots and per-contract observations. See [option history](option-history.md). Existing candle history is preserved.

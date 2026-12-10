@@ -70,7 +70,7 @@ class TimeSeriesTests(unittest.TestCase):
             conn.execute("PRAGMA user_version=4")
             conn.execute("INSERT INTO instruments(symbol,asset_type) VALUES ('NVDA','EQUITY')")
             conn.commit()
-        self.assertEqual(database.migrate(self.path),5)
+        self.assertEqual(database.migrate(self.path),database.SCHEMA_VERSION)
         timeseries.populate("NVDA",path=self.path,delay=0,history_loader=lambda symbol,**kw:response(symbol))
         copy = database.backup(self.path.parent/"copy.sqlite3",source=self.path)
         self.assertEqual(len(timeseries.get("NVDA",path=copy)),1)
