@@ -1,6 +1,6 @@
 # SQLite schema
 
-Current version: **2** (SQLite PRAGMA user_version). The authoritative SQL
+Current version: **4** (SQLite PRAGMA user_version). The authoritative SQL
 is [schema.sql](../src/tradeplans/store/schema/schema.sql). Migration 001 creates
 the same layout for empty databases or adopts a validated legacy version 0
 database without changing its records. Migration 002 adds durable strategy execution tables while preserving the legacy account position cache.
@@ -53,9 +53,41 @@ Migration SQL executes inside BEGIN IMMEDIATE and updates user_version in
 the same transaction; errors roll back both DDL and the version. Never
 downgrade an unknown future version. Test migration against a realistic
 prior-version database and ensure packaged SQL resources are available.
-The validator recognizes the supported version 1 and 2 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
+The validator recognizes the supported version 1, 2, 3 and 4 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
 
 
 ### Follow the execution journal
 
 `tradeplans db tail [INSTANCE_ID] -f` follows committed events. Omit the instance ID to watch all instances, including new activations after monitoring begins. The default shows the most recent 20 events before following; `-n 0 -f` starts at the current end of the journal. The database must already exist. Global output includes `journal_cursor` (SQLite insertion rowid) alongside the original instance ID and per-instance sequence. This cursor is valid only for the current append-only database; stop and restart the reader before replacing, restoring or vacuuming that database. Tailing is read-only and does not acquire the execution lock.
+
+## Security master and watchlists (version 3)
+
+Migration 003 is additive and offline. Instruments use a local integer ID and a
+unique uppercase (asset_type, symbol) pair, retaining punctuation and optional
+exchange. This is a provisional US-market identity, not a global identifier;
+conflicting known exchanges are rejected by the store. Provider identifiers and
+cross-market identity mapping remain future work.
+
+Watchlists have case-insensitive unique names, user/system ownership and nullable
+source/as-of/refresh metadata. Member weights are optional fractions in [0,1].
+Duplicate adds leave the original membership and weight intact. Removing a member
+does not delete the instrument. Classifications are current values keyed by
+instrument, taxonomy and source; missing values remain NULL.
+
+```python
+from tradeplans.store.watchlists import WatchlistStore
+
+with WatchlistStore() as store:
+    store.create("Research")
+    store.add("Research", "SPY")
+    print(store.members("Research"))
+```
+
+System lists reject manual add/remove through the persistence API. Provider refresh
+and atomic replacement, CLI, import/export, classification filters and historical
+snapshots are not implemented in this phase. Empty system lists are not evidence
+of successful retrieval; inspect refresh metadata. No broker calls occur.
+
+## ETF metadata (version 4)
+
+Migration 004 adds `etf_catalog` and `etf_focus`, reusing instruments and system watchlists for holdings. See [ETF catalog](etfs.md). Existing version 3 development databases migrate in place.

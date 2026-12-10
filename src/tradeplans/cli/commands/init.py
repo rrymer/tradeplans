@@ -15,5 +15,8 @@ def run(args: argparse.Namespace) -> int:
 
         version = database.initialize()
         print(f"Database ready: {database.default_db_path()} (schema {version})")
+        from tradeplans.analytics.bootstrap import initialize_catalogs
+        initialize_catalogs(populate=getattr(args, "catalogs", False),
+                            offline=getattr(args, "offline", False))
         return 0
     raise CommandError("Unknown command")

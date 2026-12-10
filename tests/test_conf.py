@@ -52,5 +52,82 @@ class ConfigurationTests(unittest.TestCase):
                          conf.DEFAULT_ORDER_TYPE)
 
 
+class EnvironmentConfigurationTests(unittest.TestCase):
+    def run_python(self, root, code, **overrides):
+        import os
+        import subprocess
+        import sys
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("TRADEPLANS_")}
+        env.update(HOME=str(root / "home"), **overrides)
+        result = subprocess.run([sys.executable, "-c", code], env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_isolated_environment_initialization_and_legacy_guard(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            legacy = root / "home" / ".schwab" / "positions.sqlite3"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(b"untouched")
+            production = root / "home" / ".tradeplans"
+            production.mkdir()
+            (production / "config.yaml").write_text("DB_PATH: /must-not-use.sqlite3\n")
+            target = root / ".test"
+            self.run_python(root, """
+from tradeplans import conf
+from tradeplans.store import database
+from pathlib import Path
+assert not conf.CONFIG_PATH.parent.exists()
+assert conf.ensure_config_file()
+assert database.initialize() == database.SCHEMA_VERSION
+assert database.default_db_path() == conf.ENV_DIR / "positions.sqlite3"
+assert Path(conf.DB_BACKUP_DIR) == conf.ENV_DIR / "backups"
+assert database.backup().parent == conf.ENV_DIR / "backups"
+""", TRADEPLANS_ENV_DIR=str(target))
+            self.assertTrue((target / "config.yaml").exists())
+            self.assertTrue((target / "positions.sqlite3").exists())
+            self.assertEqual(legacy.read_bytes(), b"untouched")
+            self.assertEqual((production / "config.yaml").read_text(),
+                             "DB_PATH: /must-not-use.sqlite3\n")
+
+    def test_override_precedence(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cfg = root / "custom.yaml"
+            cfg.write_text("DB_PATH: /yaml.sqlite3\nDB_BACKUP_DIR: /yaml-backups\n")
+            self.run_python(root, """
+from tradeplans import conf
+assert conf.CONFIG_PATH.name == "custom.yaml"
+assert conf.DB_PATH.endswith("/override.sqlite3")
+assert conf.DB_BACKUP_DIR == "/yaml-backups"
+assert conf.ISOLATED_ENVIRONMENT
+""", TRADEPLANS_ENV_DIR=str(root / ".test"),
+                 TRADEPLANS_CONFIG_PATH=str(cfg),
+                 TRADEPLANS_DB_PATH=str(root / "override.sqlite3"))
+            self.run_python(root, """
+from tradeplans import conf
+assert conf.DB_PATH == "/yaml.sqlite3"
+assert conf.DB_BACKUP_DIR == "/yaml-backups"
+""", TRADEPLANS_ENV_DIR=str(root / ".test"), TRADEPLANS_CONFIG_PATH=str(cfg))
+
+    def test_default_paths_unchanged(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            self.run_python(Path(temporary), """
+from tradeplans import conf
+assert conf.ENV_DIR is None
+assert conf.DB_PATH == "~/.tradeplans/positions.sqlite3"
+assert conf.DB_BACKUP_DIR == "~/.tradeplans/backups"
+assert not conf.ISOLATED_ENVIRONMENT
+""")
+
+
 if __name__ == "__main__":
     unittest.main()

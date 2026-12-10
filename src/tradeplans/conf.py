@@ -1,6 +1,6 @@
 """Validated flat YAML configuration with non-secret application defaults.
 
-Only documented scalar settings from ~/.tradeplans/config.yaml are supported.
+Only documented scalar settings from the selected config.yaml are supported.
 Credentials remain in macOS Keychain, not in YAML.
 """
 
@@ -86,7 +86,23 @@ DB_JOURNAL_MODE = "WAL"
 # Configuration is read through PyYAML safe_load; only scalar settings are accepted.
 # Configuration is loaded once at process import; restart a long-running
 # monitor after modifying ~/.tradeplans/config.yaml.
-CONFIG_PATH = Path.home() / ".tradeplans" / "config.yaml"
+def _environment_path(name):
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    if not value.strip() or "\x00" in value or value == ":memory:":
+        raise ValueError(f"{name} must be a filesystem path")
+    return Path(value).expanduser().resolve()
+
+
+# Select the environment before loading YAML; never inherit production YAML
+# into an explicitly selected development directory.
+ENV_DIR = _environment_path("TRADEPLANS_ENV_DIR")
+CONFIG_PATH = (_environment_path("TRADEPLANS_CONFIG_PATH")
+               or ((ENV_DIR or Path.home() / ".tradeplans") / "config.yaml"))
+if ENV_DIR is not None:
+    DB_PATH = str(ENV_DIR / "positions.sqlite3")
+    DB_BACKUP_DIR = str(ENV_DIR / "backups")
 _DEFAULTS = {
     name: value for name, value in tuple(globals().items())
     if name.isupper() and not name.startswith("_")
@@ -206,6 +222,18 @@ def ensure_config_file(path: Path | str | None = None) -> bool:
 
 
 globals().update(load_overrides())
+# Environment variables override YAML; generated defaults include the resolved
+# environment-specific paths rather than the production paths.
+for _setting in ("DB_PATH", "DB_BACKUP_DIR"):
+    _override = _environment_path(f"TRADEPLANS_{_setting}")
+    if _override is not None:
+        globals()[_setting] = str(_override)
+
+# An explicitly selected environment is allowed to start with a clean local DB.
+# Do not apply this exception to the historical default installation.
+ISOLATED_ENVIRONMENT = (ENV_DIR is not None
+                        or _environment_path("TRADEPLANS_DB_PATH") is not None)
+
 # Keep the pre-existing environment overrides for OAuth/Keychain identifiers.
 REDIRECT_URI = os.getenv("SCHWAB_REDIRECT_URI", REDIRECT_URI)
 KEYCHAIN_ACCOUNT = os.getenv("SCHWAB_KEYCHAIN_ACCOUNT", KEYCHAIN_ACCOUNT)

@@ -11,7 +11,7 @@ import tempfile
 
 from tradeplans import conf
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 
 class DatabaseError(RuntimeError):
@@ -78,9 +78,14 @@ def _validate_v1(db: sqlite3.Connection) -> None:
                 raise DatabaseError("Unexpected active_instrument predicate")
 
 
-def _validate_v2(db: sqlite3.Connection) -> None:
+def _migration_sql(filename: str) -> str:
+    return files("tradeplans.store").joinpath(
+        "schema", "migrations", filename).read_text(encoding="utf-8")
+
+
+def _validate_schema(db: sqlite3.Connection, sql: str) -> None:
     with closing(sqlite3.connect(":memory:")) as expected:
-        expected.executescript(schema_sql())
+        expected.executescript(sql)
         if _signature(db) != _signature(expected):
             raise DatabaseError("Unexpected database schema; refusing to modify it")
         # Compare all table columns, indexes, foreign keys and normalized DDL.
@@ -100,6 +105,20 @@ def _validate_v2(db: sqlite3.Connection) -> None:
                 raise DatabaseError(f"Unexpected {name} definition")
 
 
+def _validate_v2(db: sqlite3.Connection) -> None:
+    _validate_schema(db, _migration_sql("001_initial.sql") + "\n"
+                     + _migration_sql("002_execution.sql"))
+
+
+def _validate_v3(db: sqlite3.Connection) -> None:
+    _validate_schema(db, "\n".join(_migration_sql(name) for name in (
+        "001_initial.sql", "002_execution.sql", "003_watchlists.sql")))
+
+
+def _validate_v4(db: sqlite3.Connection) -> None:
+    _validate_schema(db, schema_sql())
+
+
 def _check_version(db: sqlite3.Connection) -> int:
     version = _version(db)
     if version < 0 or version > SCHEMA_VERSION:
@@ -109,7 +128,8 @@ def _check_version(db: sqlite3.Connection) -> int:
 
 def _guard_missing(path: Path) -> None:
     legacy = legacy_db_path()
-    if not path.exists() and legacy != path and legacy.exists():
+    if (not conf.ISOLATED_ENVIRONMENT and not path.exists()
+            and legacy != path and legacy.exists()):
         raise DatabaseError(
             f"Legacy database exists at {legacy}. Stop running CLI processes, "
             f"then use tradeplans db backup '{path}' --source '{legacy}' "
@@ -153,7 +173,31 @@ def _apply_migrations(db: sqlite3.Connection) -> int:
             if statement.strip():
                 raise DatabaseError("Incomplete migration SQL")
             db.execute("PRAGMA user_version=2")
-        _validate_v2(db)
+            version = 2
+        if version == 2:
+            _validate_v2(db)
+            statement = ""
+            for line in _migration_sql("003_watchlists.sql").splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise DatabaseError("Incomplete migration SQL")
+            db.execute("PRAGMA user_version=3")
+            version = 3
+        if version == 3:
+            _validate_v3(db)
+            statement = ""
+            for line in _migration_sql("004_etfs.sql").splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise DatabaseError("Incomplete migration SQL")
+            db.execute("PRAGMA user_version=4")
+        _validate_v4(db)
         db.commit()
         return _version(db)
     except BaseException:
@@ -181,7 +225,7 @@ def initialize(path: str | Path | None = None) -> int:
             version = _check_version(db)
             if version != SCHEMA_VERSION:
                 raise DatabaseError("Database needs migration; run tradeplans db migrate")
-            _validate_v2(db)
+            _validate_v4(db)
             _configure_journal_mode(db)
             return version
     _guard_missing(target)

@@ -13,11 +13,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {version('tradeplans')}")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("init", help="Create ~/.tradeplans/config.yaml and positions.sqlite3 if missing")
+    init = commands.add_parser("init", help="Initialize the selected local environment")
+    init.add_argument("--catalogs", action="store_true", help="Download missing Nasdaq catalog files")
+    init.add_argument("--offline", action="store_true", help="Do not contact reference providers")
 
     db = commands.add_parser("db", help="Manage local SQLite storage")
     db_commands = db.add_subparsers(dest="db_command", required=True)
-    db_commands.add_parser("init", help="Initialize a new database")
+    db_init = db_commands.add_parser("init", help="Initialize a new database")
+    db_init.add_argument("--catalogs", action="store_true", help="Download missing Nasdaq catalog files")
+    db_init.add_argument("--offline", action="store_true")
     db_commands.add_parser("status", help="Show path and schema version")
     db_commands.add_parser("migrate", help="Apply schema migrations")
     db_commands.add_parser("schema", help="Print current SQL schema")
@@ -40,6 +44,29 @@ def build_parser() -> argparse.ArgumentParser:
         "refresh",
         help="Force an access-token refresh using the stored refresh token",
     )
+
+    funds = commands.add_parser("funds", help="Query the local ETF catalog")
+    fund_commands = funds.add_subparsers(dest="funds_command", required=True)
+    for name in ("industries", "list", "show", "holdings", "containing"):
+        sub = fund_commands.add_parser(name)
+        sub.add_argument("--json", action="store_true")
+        if name in ("show", "holdings", "containing"):
+            sub.add_argument("symbol")
+        if name == "list":
+            for field in ("industry", "sector", "taxonomy"):
+                sub.add_argument("--" + field)
+        if name == "holdings":
+            sub.add_argument("--min-as-of", help="Earliest acceptable holdings date YYYY-MM-DD")
+
+    bulk = fund_commands.add_parser("refresh-holdings", help="Populate cached ETF holdings")
+    bulk.add_argument("--provider", choices=["spdr", "ishares"], default="spdr")
+    bulk.add_argument("--authorized", action="store_true", help="Confirm permission for remote retrieval")
+    bulk.add_argument("--offline", action="store_true")
+    bulk.add_argument("--refresh", action="store_true", help="Redownload existing snapshots")
+    bulk.add_argument("--min-as-of")
+    bulk.add_argument("--symbols", nargs="+")
+    bulk.add_argument("--delay", type=float, default=1.0)
+    bulk.add_argument("--json", action="store_true")
 
     positions = commands.add_parser("positions", help="Work with account positions")
     positions_commands = positions.add_subparsers(dest="positions_command", required=True)
