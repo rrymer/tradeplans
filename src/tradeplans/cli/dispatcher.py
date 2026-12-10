@@ -12,6 +12,7 @@ from .parser import build_parser
 from .commands import init
 from .commands import funds
 from .commands import watchlist
+from .commands import timeseries
 from .commands import database
 from .commands import auth
 from .commands import positions
@@ -25,6 +26,7 @@ _HANDLERS = {
     "init": init.run,
     "funds": funds.run,
     "watchlist": watchlist.run,
+    "timeseries": timeseries.run,
     "watchlists": watchlist.run,
     "db": database.run,
     "auth": auth.run,
