@@ -7,6 +7,8 @@ import math
 import time
 import pandas as pd
 
+from tradeplans.analytics.etf_sources import fetch_catalog, fetch_holdings, ishares_holdings_url
+from tradeplans.analytics.symbols import SourceError
 from tradeplans.store.watchlists import WatchlistStore, _required
 
 
@@ -266,9 +268,12 @@ def holdings(symbol, *, min_as_of=None, path=None, authorized=False,
                 return store.holdings(symbol, min_as_of=min_as_of)
             except ETFError:
                 pass
-        return _load_issuer_holdings(store, symbol, authorized=authorized,
-            offline=offline, refresh=refresh or (min_as_of is not None and not offline),
-            min_as_of=min_as_of, eligible=_eligible_listings(offline=offline))
+        try:
+            return _load_issuer_holdings(store, symbol, authorized=authorized,
+                offline=offline, refresh=refresh or (min_as_of is not None and not offline),
+                min_as_of=min_as_of, eligible=_eligible_listings(offline=offline))
+        except SourceError as exc:
+            raise ETFError(f"Cannot load holdings for {symbol}: {exc}") from exc
 
 
 def refresh_all_holdings(*, provider="spdr", authorized=False, offline=False,
@@ -280,7 +285,6 @@ def refresh_all_holdings(*, provider="spdr", authorized=False, offline=False,
     Network retrieval is opt-in. Reverse membership remains a local query.
     progress, if supplied, receives a copy of each completed outcome dict.
     """
-    from tradeplans.analytics.symbols import SourceError
     from zipfile import BadZipFile
     if provider not in {"spdr", "ishares"}:
         raise ValueError("Bulk holdings ingestion supports spdr and ishares")
@@ -371,8 +375,6 @@ def containing(symbol, *, path=None):
         return store.containing(symbol)
 
 
-# Explicit file/remote adapters; no download on import.
-from tradeplans.analytics.etf_sources import fetch_catalog, fetch_holdings, ishares_holdings_url
 
 
 # Explicit benchmark crosswalk, not a constituent classification or licensed GICS feed.

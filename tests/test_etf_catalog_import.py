@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 import pandas as pd
 from tradeplans.analytics import etfs
+from tradeplans.analytics.symbols import SourceError
 from tradeplans.store import database
 
 
@@ -27,8 +28,11 @@ class CatalogImportTests(unittest.TestCase):
             self.assertEqual(etfs.get("XLF",path=path)["expense_ratio"],.0008)
             self.assertEqual(len(etfs.industries(path=path)),2)
             self.assertEqual(etfs.get("OTHER",path=path)["focus"],[])
-            with self.assertRaises(etfs.ETFError):
-                etfs.holdings("XLF",path=path)
+            with patch.object(etfs, "_eligible_listings", side_effect=SourceError("Offline catalog miss: nasdaqlisted.txt")) as listings:
+                with self.assertRaisesRegex(etfs.ETFError, "Offline catalog miss") as caught:
+                    etfs.holdings("XLF",path=path)
+                self.assertIsInstance(caught.exception.__cause__, SourceError)
+                listings.assert_called_once_with(offline=True)
             bad = frame.copy()
             bad.loc[2,"Gross Expense Ratio"] = "bad"
             with self.assertRaises(etfs.ETFError):
