@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from io import StringIO
 from zoneinfo import ZoneInfo
 from typing import Callable
+from threading import RLock
 import pandas as pd
 import requests
 
@@ -251,14 +252,87 @@ def fetch_classifications(**kwargs):
                                      "taxonomy", "source", "as_of", "retrieved_at"]].copy()
 
 
-def refresh_classifications(*, path=None, authorized=False, refresh=False, offline=False):
-    """Join the full screener to the security directory and persist exact matches."""
-    from tradeplans.store.watchlists import WatchlistStore
+# A single enriched table per environment. Serialize initial loads/refreshes
+# so concurrent strategy workers cannot publish a half-built universe.
+_UNIVERSES = {}
+_UNIVERSE_LOCK = RLock()
+
+
+def _numeric_column(series, *, currency=False, percent=False):
+    """Normalize screener display values; unknown or malformed values stay null."""
+    text = series.astype("string").str.strip().str.replace(",", "", regex=False)
+    if currency:
+        text = text.str.replace("$", "", regex=False)
+    if percent:
+        text = text.str.removesuffix("%")
+    return pd.to_numeric(text, errors="coerce").replace(
+        [float("inf"), -float("inf")], float("nan")).astype("Float64")
+
+
+def _build_universe(listings, screener):
+    master = listings.rename(columns={"source": "listing_source", "as_of": "listing_as_of"}).copy()
+    if master.symbol.duplicated().any():
+        raise SourceError("Ambiguous symbol in listing directories")
+    data = screener.rename(columns={"name": "company_name",
+                                   "source": "classification_source",
+                                   "as_of": "classification_as_of",
+                                   "taxonomy": "classification_taxonomy",
+                                   "retrieved_at": "classification_retrieved_at"}).copy()
+    data["screener_match"] = True
+    # Do not assign company classifications to funds merely by ticker.
+    data = data[data.symbol.isin(master.loc[~master.etf, "symbol"])]
+    frame = master.merge(data, on="symbol", how="left", validate="one_to_one")
+    frame["screener_match"] = frame["screener_match"].eq(True)
+    for target, source, currency, percent in (
+        ("market_cap", "marketCap", True, False),
+        ("last_price", "lastsale", True, False),
+        ("price_change", "netchange", True, False),
+        ("percent_change", "pctchange", False, True),
+        ("volume", "volume", False, False),
+        ("ipo_year", "ipoyear", False, False),
+    ):
+        if source in frame:
+            frame[target] = _numeric_column(frame[source], currency=currency, percent=percent)
+        else:
+            frame[target] = pd.Series(pd.NA, index=frame.index, dtype="Float64")
+    frame = frame.sort_values("symbol").reset_index(drop=True)
+    frame.attrs["screener_rows"] = len(screener)
+    frame.attrs["matched_rows"] = int(frame["screener_match"].sum())
+    frame.attrs["listing_rows"] = len(master)
+    return frame
+
+
+def universe(*, authorized=False, refresh=False, offline=False):
+    """Return a copy of the cached full listed universe, enriched by the screener.
+
+    First use reads validated disk files or retrieves missing files when
+    authorized. Refresh reloads both sources; a failure retains the last
+    good in-process table. No SQLite access or broker calls.
+    """
+    from tradeplans.analytics.catalogs import catalog_dir
+    if refresh and (offline or not authorized):
+        raise ValueError("Refresh requires authorized online retrieval")
+    key = catalog_dir().resolve()
     offline = offline or not authorized
-    frame = fetch_classifications(authorized=authorized, refresh=refresh, offline=offline)
-    listings = fetch_listings(offline=offline)
-    eligible = listings.loc[~listings.etf, ["symbol"]].drop_duplicates()
-    matched = frame.merge(eligible, on="symbol", validate="one_to_one")
+    with _UNIVERSE_LOCK:
+        if refresh or key not in _UNIVERSES:
+            screener = fetch_screener(authorized=authorized, refresh=refresh, offline=offline)
+            listings = fetch_listings(refresh=refresh, offline=offline)
+            _UNIVERSES[key] = _build_universe(listings, screener)
+        return _UNIVERSES[key].copy(deep=True)
+
+
+def clear_universe_cache():
+    """Discard parsed in-process tables without deleting disk files."""
+    with _UNIVERSE_LOCK:
+        _UNIVERSES.clear()
+
+
+def refresh_classifications(*, path=None, authorized=False, refresh=False, offline=False):
+    """Explicitly persist matched company classifications from the working universe."""
+    from tradeplans.store.watchlists import WatchlistStore
+    frame = universe(authorized=authorized, refresh=refresh, offline=offline)
+    matched = frame.loc[frame.screener_match].copy()
     with WatchlistStore(path) as store, store.db:
         store.db.execute("BEGIN IMMEDIATE")
         for row in matched.to_dict("records"):
@@ -268,24 +342,41 @@ def refresh_classifications(*, path=None, authorized=False, refresh=False, offli
                 "(instrument_id,taxonomy,source,sector,industry,as_of) VALUES (?,?,?,?,?,?) "
                 "ON CONFLICT(instrument_id,taxonomy,source) DO UPDATE SET "
                 "sector=excluded.sector,industry=excluded.industry,as_of=excluded.as_of",
-                (ident, SCREENER_TAXONOMY, SCREENER_SOURCE, row["sector"], row["industry"], None))
-    matched.attrs["screener_rows"] = len(frame)
-    matched.attrs["matched_rows"] = len(matched)
+                (ident, SCREENER_TAXONOMY, SCREENER_SOURCE,
+                 None if pd.isna(row["sector"]) else row["sector"],
+                 None if pd.isna(row["industry"]) else row["industry"], None))
     return matched
 
 
-def list(*, sector=None, industry=None, path=None):
-    """Query locally imported Nasdaq company classifications."""
-    from tradeplans.store.watchlists import WatchlistStore
-    sql = ("SELECT i.symbol,i.name,i.exchange,c.sector,c.industry,c.taxonomy,c.source,c.as_of "
-           "FROM instrument_classifications c JOIN instruments i ON i.id=c.instrument_id "
-           "WHERE c.taxonomy=? AND c.source=?")
-    params = [SCREENER_TAXONOMY, SCREENER_SOURCE]
-    for field, value in (("sector", sector), ("industry", industry)):
+def list(*, sector=None, industry=None, etf=None, exchange=None,
+         authorized=False, offline=False, refresh=False, path=None):
+    """Filter the process-local universe. The legacy path argument is unused."""
+    filters = []
+    for field, value in (("sector", sector), ("industry", industry), ("exchange", exchange)):
         if value is not None:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{field} must be a nonempty string")
-            sql += f" AND c.{field} = ? COLLATE NOCASE"
-            params.append(value.strip())
-    with WatchlistStore(path) as store:
-        return pd.read_sql_query(sql + " ORDER BY i.symbol", store.db, params=params)
+            filters.append((field, value.strip().casefold()))
+    if etf is not None and type(etf) is not bool:
+        raise ValueError("etf must be a boolean")
+    frame = universe(authorized=authorized, offline=offline, refresh=refresh)
+    for field, value in filters:
+        if field == "exchange":
+            value = {"nyse": "n", "amex": "a", "nyse american": "a",
+                     "nyse arca": "p", "cboe bzx": "z", "iex": "v"}.get(value, value)
+        frame = frame.loc[frame[field].astype("string").str.casefold().eq(value).fillna(False)]
+    if etf is not None:
+        frame = frame.loc[frame.etf.eq(etf)]
+    return frame.reset_index(drop=True)
+
+
+def search(query, *, authorized=False, offline=False):
+    """Case-insensitive literal symbol/name discovery, including listed ETFs."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a nonempty string")
+    frame = universe(authorized=authorized, offline=offline)
+    query = query.strip()
+    mask = (frame.symbol.str.contains(query, case=False, regex=False, na=False)
+            | frame.name.str.contains(query, case=False, regex=False, na=False)
+            | frame.company_name.str.contains(query, case=False, regex=False, na=False))
+    return frame.loc[mask].reset_index(drop=True)
