@@ -62,4 +62,19 @@ def run(args: argparse.Namespace) -> int:
                       f"Ask:{contract.get('askPrice', '-')}  "
                       f"OI:{contract.get('openInterest', '-')}")
         return 0
+    if args.options_command in ("populate","contracts","snapshots","observations"):
+        from tradeplans.analytics import options
+        action = args.options_command
+        if action == "populate":
+            frame = options.populate(args.symbol,cache=args.cache,contract_type=args.contract_type,
+                                     from_date=args.from_date,to_date=args.to_date,strike_count=args.strike_count)
+            if not args.json:
+                print(f"Snapshot {frame.attrs['snapshot_id']}: {len(frame)} contracts; cached={args.cache}")
+                return 0
+        elif action == "observations":
+            frame = options.observations(args.symbol,snapshot_id=args.snapshot_id,symbol=args.contract_symbol)
+        else:
+            frame = getattr(options,action)(args.symbol)
+        print(frame.to_json(orient="records",indent=2) if args.json else frame.to_string(index=False))
+        return 0
     raise CommandError("Unknown command")

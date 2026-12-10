@@ -249,6 +249,22 @@ def build_parser() -> argparse.ArgumentParser:
     chain_output.add_argument("--json", action="store_true", help="Print the complete API response")
     chain_output.add_argument("--fields", help="Comma-separated contract fields to print as CSV")
 
+    capture = option_commands.add_parser("populate", help="Capture option chain and optionally archive observations")
+    capture.add_argument("symbol")
+    capture.add_argument("--cache", action="store_true")
+    capture.add_argument("--type", choices=("CALL","PUT","ALL"), default="ALL", dest="contract_type")
+    capture.add_argument("--from-date")
+    capture.add_argument("--to-date")
+    capture.add_argument("--strike-count", type=int)
+    capture.add_argument("--json", action="store_true")
+    for action in ("contracts","snapshots","observations"):
+        sub = option_commands.add_parser(action)
+        sub.add_argument("symbol")
+        sub.add_argument("--json", action="store_true")
+        if action == "observations":
+            sub.add_argument("--snapshot-id", type=int)
+            sub.add_argument("--contract-symbol")
+
     strategy = commands.add_parser("strategy", help="Author and run strategy definitions")
     strategy_commands = strategy.add_subparsers(dest="strategy_command", required=True)
     scaffold = strategy_commands.add_parser("init", help="Create a validated starter YAML definition")
