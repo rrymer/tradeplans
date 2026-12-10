@@ -126,3 +126,48 @@ class WatchlistStore:
         return [dict(row) for row in self.db.execute(
             "SELECT * FROM instrument_classifications WHERE instrument_id=? "
             "ORDER BY taxonomy,source", (instrument_id,))]
+
+
+    def add_many(self, watchlist, records, *, create=False):
+        """Atomically add equity records; existing membership weights are preserved."""
+        rows = []
+        for record in records:
+            symbol = _required(record["symbol"], "Symbol").upper()
+            asset_type = _required(record.get("asset_type", "EQUITY"), "Asset type").upper()
+            if asset_type != "EQUITY":
+                raise WatchlistError("User watchlists support EQUITY instruments")
+            weight = record.get("weight")
+            if weight is not None and (type(weight) not in (int, float)
+                    or not math.isfinite(weight) or not 0 <= weight <= 1):
+                raise WatchlistError("Weight must be a finite fraction between 0 and 1")
+            rows.append((symbol, asset_type, record.get("exchange"), record.get("name"), weight))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if create:
+                self.db.execute("INSERT INTO watchlists(name,kind) VALUES (?,'user') ON CONFLICT(name) DO NOTHING",
+                                (_required(watchlist, "Watchlist name"),))
+            row = self._watchlist(watchlist, writable=True)
+            added = 0
+            for symbol, asset_type, exchange, name, weight in rows:
+                ident = self._instrument(symbol, asset_type, exchange, name)
+                added += self.db.execute(
+                    "INSERT INTO watchlist_members(watchlist_id,instrument_id,weight) VALUES (?,?,?) "
+                    "ON CONFLICT(watchlist_id,instrument_id) DO NOTHING",
+                    (row["id"], ident, weight)).rowcount
+            return added
+
+    def remove_many(self, watchlist, symbols):
+        symbols = [_required(symbol, "Symbol").upper() for symbol in symbols]
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self._watchlist(watchlist, writable=True)
+            return sum(self.db.execute(
+                "DELETE FROM watchlist_members WHERE watchlist_id=? AND instrument_id IN "
+                "(SELECT id FROM instruments WHERE asset_type='EQUITY' AND symbol=?)",
+                (row["id"], symbol)).rowcount for symbol in symbols)
+
+    def delete(self, watchlist):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self._watchlist(watchlist, writable=True)
+            self.db.execute("DELETE FROM watchlists WHERE id=?", (row["id"],))
