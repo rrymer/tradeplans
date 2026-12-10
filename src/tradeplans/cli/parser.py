@@ -212,6 +212,24 @@ def build_parser() -> argparse.ArgumentParser:
     history_output.add_argument("--json", action="store_true", help="Print the complete API response")
     history_output.add_argument("--fields", help="Comma-separated candle fields to print as CSV")
 
+    series = commands.add_parser("timeseries", help="Populate and query local OHLCV history")
+    series_commands = series.add_subparsers(dest="timeseries_command", required=True)
+    for action in ("populate", "get", "status"):
+        sub = series_commands.add_parser(action)
+        sub.add_argument("symbols", nargs="*")
+        sub.add_argument("--watchlist")
+        sub.add_argument("--frequency", default="daily",
+                         choices=["daily","weekly","monthly","1m","5m","10m","15m","30m"])
+        sub.add_argument("--extended-hours", action="store_true")
+        sub.add_argument("--json", action="store_true")
+        if action != "status":
+            sub.add_argument("--start")
+            sub.add_argument("--end")
+        if action == "populate":
+            sub.add_argument("--period")
+            sub.add_argument("--incremental", action="store_true")
+            sub.add_argument("--delay", type=float, default=0.25)
+
     options = commands.add_parser("options", help="Read option chain data")
     option_commands = options.add_subparsers(dest="options_command", required=True)
     expirations = option_commands.add_parser("expirations", help="List contract expirations")
@@ -230,6 +248,22 @@ def build_parser() -> argparse.ArgumentParser:
     chain_output = chain.add_mutually_exclusive_group()
     chain_output.add_argument("--json", action="store_true", help="Print the complete API response")
     chain_output.add_argument("--fields", help="Comma-separated contract fields to print as CSV")
+
+    capture = option_commands.add_parser("populate", help="Capture option chain and optionally archive observations")
+    capture.add_argument("symbol")
+    capture.add_argument("--cache", action="store_true")
+    capture.add_argument("--type", choices=("CALL","PUT","ALL"), default="ALL", dest="contract_type")
+    capture.add_argument("--from-date")
+    capture.add_argument("--to-date")
+    capture.add_argument("--strike-count", type=int)
+    capture.add_argument("--json", action="store_true")
+    for action in ("contracts","snapshots","observations"):
+        sub = option_commands.add_parser(action)
+        sub.add_argument("symbol")
+        sub.add_argument("--json", action="store_true")
+        if action == "observations":
+            sub.add_argument("--snapshot-id", type=int)
+            sub.add_argument("--contract-symbol")
 
     strategy = commands.add_parser("strategy", help="Author and run strategy definitions")
     strategy_commands = strategy.add_subparsers(dest="strategy_command", required=True)

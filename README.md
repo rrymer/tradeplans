@@ -746,3 +746,6 @@ credentials, configure SCHWAB_KEYCHAIN_ACCOUNT or KEYCHAIN_ACCOUNT separately.
 
 
 Local equity watchlists: see [watchlist documentation](docs/watchlists.md).
+
+
+Persistent OHLCV: see [time series](docs/timeseries.md).

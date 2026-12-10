@@ -11,7 +11,7 @@ import tempfile
 
 from tradeplans import conf
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 
 
 class DatabaseError(RuntimeError):
@@ -116,6 +116,17 @@ def _validate_v3(db: sqlite3.Connection) -> None:
 
 
 def _validate_v4(db: sqlite3.Connection) -> None:
+    _validate_schema(db, "\n".join(_migration_sql(name) for name in (
+        "001_initial.sql", "002_execution.sql", "003_watchlists.sql", "004_etfs.sql")))
+
+
+def _validate_v5(db: sqlite3.Connection) -> None:
+    _validate_schema(db, "\n".join(_migration_sql(name) for name in (
+        "001_initial.sql", "002_execution.sql", "003_watchlists.sql",
+        "004_etfs.sql", "005_price_history.sql")))
+
+
+def _validate_v6(db: sqlite3.Connection) -> None:
     _validate_schema(db, schema_sql())
 
 
@@ -197,7 +208,31 @@ def _apply_migrations(db: sqlite3.Connection) -> int:
             if statement.strip():
                 raise DatabaseError("Incomplete migration SQL")
             db.execute("PRAGMA user_version=4")
-        _validate_v4(db)
+            version = 4
+        if version == 4:
+            _validate_v4(db)
+            statement = ""
+            for line in _migration_sql("005_price_history.sql").splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise DatabaseError("Incomplete migration SQL")
+            db.execute("PRAGMA user_version=5")
+            version = 5
+        if version == 5:
+            _validate_v5(db)
+            statement = ""
+            for line in _migration_sql("006_option_history.sql").splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise DatabaseError("Incomplete migration SQL")
+            db.execute("PRAGMA user_version=6")
+        _validate_v6(db)
         db.commit()
         return _version(db)
     except BaseException:
@@ -225,7 +260,7 @@ def initialize(path: str | Path | None = None) -> int:
             version = _check_version(db)
             if version != SCHEMA_VERSION:
                 raise DatabaseError("Database needs migration; run tradeplans db migrate")
-            _validate_v4(db)
+            _validate_v6(db)
             _configure_journal_mode(db)
             return version
     _guard_missing(target)
