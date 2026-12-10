@@ -92,3 +92,17 @@ class NasdaqScreenerTests(unittest.TestCase):
             self.assertEqual(symbols.universe().symbol.tolist(),["A"])
             symbols.clear_universe_cache()
             self.assertEqual(symbols.universe(offline=True).symbol.tolist(),["A"])
+
+
+    def test_download_envelopes(self):
+        row = {"symbol":"A","name":"Agilent","sector":"Industrials","industry":"Laboratory Instruments"}
+        for payload in ({"data":{"rows":[row]}}, {"data":[row]},
+                        {"data":{"rows":[row],"totalrecords":1}}):
+            with self.subTest(payload=payload):
+                doc = symbols.Download(symbols.SCREENER_SOURCE,symbols.SCREENER_URL,
+                    datetime.now(timezone.utc),json.dumps(payload).encode())
+                self.assertEqual(symbols.parse_screener(doc).symbol.tolist(),["A"])
+        doc = symbols.Download(symbols.SCREENER_SOURCE,symbols.SCREENER_URL,
+            datetime.now(timezone.utc),json.dumps({"data":{"rows":[row],"totalrecords":2}}).encode())
+        with self.assertRaises(symbols.SourceError):
+            symbols.parse_screener(doc)

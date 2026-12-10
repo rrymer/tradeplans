@@ -202,9 +202,24 @@ def parse_screener(document):
             has_reported_total = False
         else:
             data = payload["data"]
-            rows = data["table"]["rows"]
-            total = int(data["totalrecords"])
-            has_reported_total = True
+            if isinstance(data, builtins.list):
+                rows = data
+                reported = payload.get("totalrecords")
+            elif isinstance(data, dict):
+                # Nasdaq download responses may expose rows directly or
+                # under the display table. Require an explicit row array.
+                table = data.get("table")
+                if isinstance(table, dict) and "rows" in table:
+                    rows = table["rows"]
+                elif "rows" in data:
+                    rows = data["rows"]
+                else:
+                    raise ValueError(f"Unrecognized screener data fields: {sorted(data)}")
+                reported = data.get("totalrecords", payload.get("totalrecords"))
+            else:
+                raise ValueError("Invalid screener data envelope")
+            has_reported_total = reported is not None
+            total = int(reported) if has_reported_total else len(rows)
         if not isinstance(rows, builtins.list) or not rows or len(rows) != total:
             raise ValueError("empty or incomplete screener response")
         if any(not isinstance(row, dict) or not {"symbol", "name"}.issubset(row)
