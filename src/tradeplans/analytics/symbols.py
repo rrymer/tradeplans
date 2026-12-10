@@ -194,15 +194,28 @@ def parse_screener(document):
     """Validate an untruncated response and retain source fields unchanged."""
     try:
         payload = json.loads(document.content)
-        data = payload["data"]
-        rows = data["table"]["rows"]
-        total = int(data["totalrecords"])
+        # The download projection may return a bare array instead of the
+        # display endpoint's paginated envelope.
+        if isinstance(payload, builtins.list):
+            rows = payload
+            total = len(rows)
+            has_reported_total = False
+        else:
+            data = payload["data"]
+            rows = data["table"]["rows"]
+            total = int(data["totalrecords"])
+            has_reported_total = True
         if not isinstance(rows, builtins.list) or not rows or len(rows) != total:
             raise ValueError("empty or incomplete screener response")
-        if any(not isinstance(row, dict) or not {"symbol", "name", "sector", "industry"}.issubset(row)
+        if any(not isinstance(row, dict) or not {"symbol", "name"}.issubset(row)
                for row in rows):
-            raise ValueError("missing screener fields")
+            raise ValueError("missing screener identity fields")
         frame = pd.DataFrame(rows)
+        if not {"sector", "industry"}.issubset(frame.columns):
+            raise ValueError("missing sector/industry fields; request download=true")
+        if any(not isinstance(v, str) or not v.strip() for v in frame["name"]):
+            raise ValueError("invalid name")
+        frame.attrs["reported_total"] = total if has_reported_total else None
         if any(not isinstance(v, str) or not v.strip() for v in frame["symbol"]):
             raise ValueError("invalid ticker")
         frame["symbol"] = frame["symbol"].str.strip().str.upper()
@@ -237,7 +250,7 @@ def fetch_screener(*, exchange=None, authorized=False, refresh=False,
             datetime.fromtimestamp(cache.stat().st_mtime, timezone.utc), cache.read_bytes()))
     if offline or not authorized:
         raise SourceError("No cached Nasdaq screener; authorize retrieval first")
-    params = {"tableonly": "true", "limit": 10000}
+    params = {"tableonly": "true", "limit": 10000, "download": "true"}
     if exchange:
         params["exchange"] = exchange
     document = fetch(SCREENER_SOURCE, SCREENER_URL, params=params)
@@ -296,6 +309,7 @@ def _build_universe(listings, screener):
         else:
             frame[target] = pd.Series(pd.NA, index=frame.index, dtype="Float64")
     frame = frame.sort_values("symbol").reset_index(drop=True)
+    frame.attrs["screener_reported_total"] = screener.attrs.get("reported_total")
     frame.attrs["screener_rows"] = len(screener)
     frame.attrs["matched_rows"] = int(frame["screener_match"].sum())
     frame.attrs["listing_rows"] = len(master)
@@ -320,6 +334,29 @@ def universe(*, authorized=False, refresh=False, offline=False):
             listings = fetch_listings(refresh=refresh, offline=offline)
             _UNIVERSES[key] = _build_universe(listings, screener)
         return _UNIVERSES[key].copy(deep=True)
+
+
+def import_screener(file):
+    """Validate a manually downloaded all-exchange JSON file and rebuild memory.
+
+    No network requests. Existing disk and memory caches are retained if the
+    file or the join fails. Bare arrays have no independent record count.
+    """
+    from pathlib import Path
+    from tradeplans.analytics.catalogs import cache_path, catalog_dir, publish
+    source = Path(file).expanduser()
+    with _UNIVERSE_LOCK:
+        content = source.read_bytes()
+        stamp = datetime.fromtimestamp(source.stat().st_mtime, timezone.utc)
+        screener = parse_screener(Download(SCREENER_SOURCE, SCREENER_URL, stamp, content))
+        frame = _build_universe(fetch_listings(offline=True), screener)
+        destination = cache_path("nasdaq", "screener-all.json")
+        publish(destination, content)
+        # Keep the source file's timestamp consistent with subsequent reads.
+        import os
+        os.utime(destination, (stamp.timestamp(), stamp.timestamp()))
+        _UNIVERSES[catalog_dir().resolve()] = frame
+        return frame.copy(deep=True)
 
 
 def clear_universe_cache():

@@ -67,3 +67,28 @@ class NasdaqScreenerTests(unittest.TestCase):
             symbols.universe(authorized=True)
             self.assertEqual(get_screen.call_count,3)
             self.assertEqual(get_list.call_count,2)
+
+
+    def test_download_projection_and_local_import(self):
+        import pandas as pd
+        row = {"symbol":"A","name":"Agilent Technologies Inc. Common Stock",
+               "lastsale":"$183.94","netchange":"-1.01","pctchange":"-0.546%",
+               "volume":"1503787","marketCap":"51857993405.00","country":"United States",
+               "ipoyear":"1999","industry":"Biotechnology: Laboratory Analytical Instruments",
+               "sector":"Industrials","url":"/market-activity/stocks/a"}
+        listing = pd.DataFrame({"symbol":["A"],"name":[row["name"]],"etf":[False],
+                               "exchange":["N"],"source":["Nasdaq Trader"],"as_of":["2026-12-08"]})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(conf,"ENV_DIR",Path(tmp)), patch.object(symbols,"fetch_listings",return_value=listing):
+            self.addCleanup(symbols.clear_universe_cache)
+            source = Path(tmp)/"download.json"
+            source.write_text(json.dumps([row]))
+            frame = symbols.import_screener(source)
+            self.assertEqual(frame.market_cap.tolist(),[51857993405.0])
+            self.assertEqual(symbols.list(sector="Industrials").symbol.tolist(),["A"])
+            self.assertIsNone(frame.attrs["screener_reported_total"])
+            source.write_text(json.dumps([{"symbol":"A","name":"Agilent"}]))
+            with self.assertRaises(symbols.SourceError):
+                symbols.import_screener(source)
+            self.assertEqual(symbols.universe().symbol.tolist(),["A"])
+            symbols.clear_universe_cache()
+            self.assertEqual(symbols.universe(offline=True).symbol.tolist(),["A"])
