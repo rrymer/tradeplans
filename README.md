@@ -96,7 +96,7 @@ Then edit `~/.tradeplans/config.yaml`: change the old default `DB_PATH` and `DB_
 ## Prerequisites
 
 - Python **3.11 or newer**
-- macOS with Keychain credentials configured for Schwab OAuth, for authenticated broker operations only
+- macOS Keychain, Windows Credential Manager or Linux Secret Service, for authenticated broker operations only
 - An HTTPS local callback configured for `https://127.0.0.1/callback` when using `tradeplans auth login`
 
 The analytics module uses NumPy and pandas; the HTTP client uses the Python standard library. Installation requires a build backend (Hatchling), which your package installer obtains from `pyproject.toml`. Use `uv sync --locked` to install the pinned dependencies.
@@ -137,7 +137,34 @@ tradeplans positions list --help
 tradeplans positions monitor --help
 ```
 
-`auth status` reads local Keychain state. No live Schwab call is needed to check installation.
+`auth status` reads the local credential store. No live Schwab call is needed to check installation.
+
+### Local credential setup
+
+Existing Mac users can keep their records. macOS may ask you to grant Python
+access. On a new machine run these commands under the OS identity that will
+run TradePlans. Each set command prompts with echo disabled and replaces one
+value. Use a separate `SCHWAB_KEYCHAIN_ACCOUNT` per environment before setup
+to avoid sharing tokens between dev and UAT.
+
+```bash
+uv sync --locked
+uv run tradeplans auth set client_id
+uv run tradeplans auth set client_secret
+uv run tradeplans auth status
+uv run tradeplans auth login
+```
+
+Login still requires the HTTPS callback described above. Token refresh writes
+to the same store. Windows uses local generic credentials with a distinct
+target per namespace and field. Linux needs an accessible session D-Bus and
+an unlocked Secret Service collection, including for headless use. No local
+plaintext fallback is used. Service accounts need their own provisioning.
+
+To verify native storage without Schwab, set `TRADEPLANS_TEST_NATIVE_STORE=1`
+and run `uv run python -m unittest discover -s tests -p test_credentials.py`.
+The opt-in test writes, updates and deletes a randomly named dummy record.
+
 
 ## Test
 
@@ -186,7 +213,7 @@ checks configured, GitHub can block merges until those checks pass.
 
 ## Notes on credentials and safety
 
-Schwab credentials and tokens are accessed through the local macOS Keychain, not packaging metadata. Never commit OAuth secrets, tokens, or account details to Git. Previewing an order is the default; `positions add --submit` can transmit a **live** order.
+Schwab credentials and tokens are accessed through the native credential store, not packaging metadata. Never commit OAuth secrets, tokens, or account details to Git. Previewing an order is the default; `positions add --submit` can transmit a **live** order.
 
 The CLI exposes `init`, `auth`, `positions`, `monitor`, `analytics`, `options`, and `db` commands. Market-data operations use authenticated **read-only GET** requests and cannot submit orders.
 
@@ -322,7 +349,7 @@ respective API modules.
 ### Local configuration (`~/.tradeplans/config.yaml`)
 
 Run `uv run schwab init` to initialize the default configuration and configured
-SQLite database without contacting Schwab or reading Keychain. Existing config
+SQLite database without contacting Schwab or reading credentials. Existing config
 and current databases remain unchanged. Legacy database protection still applies;
 use the explicit backup/relocation and migration workflow below when needed.
 The ordinary first-run initialization remains available as well.
@@ -365,11 +392,11 @@ last-value-wins behavior.
 
 **Do not store Schwab passwords, OAuth tokens, client IDs or client secrets
 in this file.** `KEYCHAIN_ACCOUNT` and `KEYCHAIN_SERVICE_*` are names
-used to look up secrets already stored in macOS Keychain, not their values.
-Defaults preserve the previously used Keychain account `schwabbot` and
-service names `client_id`, `client_secret`, `access_token`,
+used to look up secrets in the native store, not their values.
+Defaults preserve the previously used Keychain service `schwabbot` and
+account names `client_id`, `client_secret`, `access_token`,
 `refresh_token` and `access_expires_at`. Changing identifiers requires
-the corresponding Keychain records to exist under the new names. Existing
+the corresponding credential records to exist under the new names. Existing
 `SCHWAB_KEYCHAIN_ACCOUNT` and `SCHWAB_REDIRECT_URI` environment
 overrides remain supported and take precedence over YAML.
 
@@ -535,11 +562,9 @@ TLS on port 465 and requires a Google app password where supported by the
 account. Never put passwords in YAML or source control.
 
 Inject the app password through `SCHWAB_GMAIL_APP_PASSWORD` using your
-local secret manager, or on macOS store it in Keychain (account
-`gmail_app_password`, service `schwabbot`, matching the existing project's
-lookup convention). Both lookup identifiers are configurable. Environment
-injection takes precedence. Email transport is cross-platform; existing
-Schwab authentication is still macOS-specific.
+local secret manager, or run `tradeplans auth set gmail_app_password`.
+Environment injection takes precedence over the native store. The default
+account is `gmail_app_password` in the `schwabbot` namespace.
 
 Submission success means SMTP acceptance, not delivery or a ChatGPT
 notification. Failures raise `EmailDeliveryError` without automatic
@@ -739,7 +764,7 @@ ambiguity; paths expand ~. Restart processes after changing configuration.
 Inspect db status before migration. An existing environment YAML can intentionally
 point to a database outside its environment directory.
 
-**Local isolation is not broker isolation.** Keychain credentials and Schwab
+**Local isolation is not broker isolation.** Stored credentials and Schwab
 accounts are unchanged unless separately configured; --submit can still place
 real orders. Do not use live execution for development testing. For different
 credentials, configure SCHWAB_KEYCHAIN_ACCOUNT or KEYCHAIN_ACCOUNT separately.

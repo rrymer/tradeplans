@@ -1,13 +1,16 @@
 """Outbound email transport tests; no network or live credentials."""
+import smtplib
 import unittest
 from unittest.mock import Mock, patch
-import smtplib
 
 from tradeplans import conf
-from tradeplans.integrations.provider import (
-    EmailDeliveryError, Message, Provider, send_email,
-)
 from tradeplans.integrations.gmail import Gmail, gmail_provider
+from tradeplans.integrations.provider import (
+    EmailDeliveryError,
+    Message,
+    Provider,
+    send_email,
+)
 
 
 class EmailTests(unittest.TestCase):
@@ -68,9 +71,9 @@ class EmailTests(unittest.TestCase):
         with (patch.object(conf, "GMAIL_SENDER", "sender@gmail.com"),
               patch.object(conf, "EMAIL_RECIPIENT", ""),
               patch.dict("os.environ", {}, clear=True),
-              patch("tradeplans.integrations.gmail.sys.platform", "win32")):
-            with self.assertRaises(EmailDeliveryError):
-                gmail_provider()
+              patch("tradeplans.credentials.read", return_value=None),
+              self.assertRaises(EmailDeliveryError)):
+            gmail_provider()
         with self.assertRaises(EmailDeliveryError):
             send_email("bad\nSubject", "body", Mock())
 
@@ -78,8 +81,7 @@ class EmailTests(unittest.TestCase):
         with (patch.object(conf, "GMAIL_SENDER", "sender@gmail.com"),
               patch.object(conf, "EMAIL_RECIPIENT", ""),
               patch.dict("os.environ", {}, clear=True),
-              patch("tradeplans.integrations.gmail.sys.platform", "darwin"),
-              patch("tradeplans.brokers.schwab.auth._keychain", return_value="test-password") as lookup):
+              patch("tradeplans.credentials.read", return_value="test-password") as lookup):
             provider = gmail_provider()
         lookup.assert_called_once_with(conf.KEYCHAIN_SERVICE_GMAIL_APP_PASSWORD)
         self.assertEqual(provider.app_password, "test-password")

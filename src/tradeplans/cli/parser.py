@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from importlib.metadata import version
+
 from tradeplans import conf
 
 
@@ -38,6 +39,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     auth = commands.add_parser("auth", help="Manage Schwab authorization")
     auth_commands = auth.add_subparsers(dest="auth_command", required=True)
+    provision = auth_commands.add_parser("set", help="Store a credential using a hidden prompt")
+    provision.add_argument("name", choices=("client_id", "client_secret", "gmail_app_password"))
     auth_commands.add_parser("login", help="Authorize interactively")
     auth_commands.add_parser("status", help="Show local authorization status")
     auth_commands.add_parser(
