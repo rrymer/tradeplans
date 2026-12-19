@@ -29,8 +29,8 @@ class OptionHistorySchemaTests(unittest.TestCase):
             db.execute("INSERT INTO instruments(id,symbol,asset_type) VALUES (1,'$SPX','INDEX')")
             db.execute("INSERT INTO price_candles VALUES (1,'Schwab','daily',1,0,1700000000000,10,12,9,11,0,'fixture')")
             db.commit()
-        self.assertEqual(database.migrate(self.path),6)
-        self.assertEqual(database.migrate(self.path),6)
+        self.assertEqual(database.migrate(self.path), database.SCHEMA_VERSION)
+        self.assertEqual(database.migrate(self.path), database.SCHEMA_VERSION)
         with closing(database.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT close FROM price_candles").fetchone()[0],11)
             self.assertEqual(db.execute("SELECT symbol FROM instruments").fetchone()[0],"$SPX")
@@ -65,7 +65,7 @@ class OptionHistorySchemaTests(unittest.TestCase):
     def test_failed_migration_is_atomic(self):
         database.initialize(self.path)
         with closing(database.connect(self.path)) as db:
-            db.executescript("DROP TABLE option_observations; DROP TABLE option_chain_snapshots; DROP TABLE option_contracts; PRAGMA user_version=5;")
+            db.executescript("DROP TABLE strategy_service; DROP TABLE option_observations; DROP TABLE option_chain_snapshots; DROP TABLE option_contracts; PRAGMA user_version=5;")
         with patch.object(database,"_validate_v6",side_effect=database.DatabaseError("fixture")):
             with self.assertRaises(database.DatabaseError):
                 database.migrate(self.path)

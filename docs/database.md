@@ -1,6 +1,6 @@
 # SQLite schema
 
-Current version: **6** (SQLite PRAGMA user_version). The authoritative SQL
+Current version: **7** (SQLite PRAGMA user_version). The authoritative SQL
 is [schema.sql](../src/tradeplans/store/schema/schema.sql). Migration 001 creates
 the same layout for empty databases or adopts a validated legacy version 0
 database without changing its records. Migration 002 adds durable strategy execution tables while preserving the legacy account position cache.
@@ -60,7 +60,7 @@ Migration SQL executes inside BEGIN IMMEDIATE and updates user_version in
 the same transaction; errors roll back both DDL and the version. Never
 downgrade an unknown future version. Test migration against a realistic
 prior-version database and ensure packaged SQL resources are available.
-The validator recognizes the supported version 1, 2, 3, 4, 5 and 6 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
+The validator recognizes the supported version 1, 2, 3, 4, 5, 6 and 7 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
 
 
 ### Follow the execution journal
@@ -106,3 +106,20 @@ Migration 005 adds instrument-level price_candles and price_history_refresh. See
 ## Option history (version 6)
 
 Migration 006 adds option contracts, chain snapshots and per-contract observations. See [option history](option-history.md). Existing candle history is preserved.
+
+## Strategy services (version 7)
+
+`strategy_service` stores an installation and its managed execution history.
+Partial unique indexes permit one current row per strategy ID and canonical path.
+A fresh start retires the prior row and assigns a new execution UUID. A resume
+selects the same instance, preserving its definition hash and journal identity.
+The registration records the absolute file path and hash. YAML stays on disk.
+A simulation or failed launch may have no durable `strategy_instance` row.
+For live executions, join by `instance_id`. Service state describes the worker,
+while journal status describes trading progress and recovery requirements.
+
+The controller serializes changes with a per-database, per-strategy file lock.
+The worker claims STARTING once, signals READY after initialization, and waits
+for RUNNING before polling. STOPPING requests cooperative shutdown. The native
+manager owns liveness. A stale PID or creation time is reported as INTERRUPTED.
+Removing a registration clears its current flag and preserves execution data.
