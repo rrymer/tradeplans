@@ -132,7 +132,7 @@ class SQLiteJournal(ReservationJournal):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             os.close(fd)
-            raise JournalError("Cannot acquire exclusive database execution lock") from exc
+            raise JournalError("Another execution session owns this database") from exc
         except BaseException:
             os.close(fd)
             raise
