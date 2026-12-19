@@ -270,6 +270,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     strategy = commands.add_parser("strategy", help="Author and run strategy definitions")
     strategy_commands = strategy.add_subparsers(dest="strategy_command", required=True)
+    install = strategy_commands.add_parser("install", help="Register an existing YAML file")
+    install.add_argument("path")
+    strategy_commands.add_parser("list", help="List registered strategies")
+    status = strategy_commands.add_parser("status", help="Inspect installed strategies")
+    status.add_argument("strategy_id", nargs="?")
+    history = strategy_commands.add_parser("instances", help="Show execution history")
+    history.add_argument("strategy_id", nargs="?")
+    for verb in ("start", "stop", "resume", "remove", "instance"):
+        operation = strategy_commands.add_parser(verb)
+        operation.add_argument("strategy_id" if verb in ("start", "remove") else "instance_id")
+        if verb in ("start", "resume"):
+            operation.add_argument("--submit", action="store_true", help="Permit real broker orders")
     scaffold = strategy_commands.add_parser("init", help="Create a validated starter YAML definition")
     scaffold.add_argument("path", help="New .yaml or .yml file (never overwritten)")
 

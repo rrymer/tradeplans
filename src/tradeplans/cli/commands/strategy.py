@@ -306,4 +306,22 @@ def run(args: argparse.Namespace) -> int:
             return run_live(args)
         run_group(args)
         return 0
-    raise CommandError("Unknown strategy command")
+
+    from dataclasses import asdict
+    from tradeplans import services
+
+    commands = {
+        "install": lambda: services.install_strategy(file_path=args.path),
+        "list": services.list_strategies,
+        "status": lambda: (services.get_strategy(args.strategy_id)
+                           if args.strategy_id else services.list_strategies()),
+        "instances": lambda: services.list_instances(args.strategy_id),
+        "instance": lambda: services.get_instance(args.instance_id),
+        "start": lambda: services.start_strategy(args.strategy_id, args.submit),
+        "resume": lambda: services.resume_strategy(args.instance_id, args.submit),
+        "stop": lambda: services.stop_strategy(args.instance_id),
+        "remove": lambda: services.remove_strategy(args.strategy_id),
+    }
+    result = commands[args.strategy_command]()
+    print(json.dumps(asdict(result), indent=2))
+    return 0 if result.code == "OK" else 1

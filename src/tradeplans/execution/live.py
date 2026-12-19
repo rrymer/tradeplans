@@ -105,6 +105,8 @@ def running_live(
     submit: bool,
     resume: str | None = None,
     force: bool = False,
+    new_instance_id: str | None = None,
+    expected_hash: str | None = None,
     shutdown_requested: Callable[[], bool] = lambda: False,
 ):
     """Open one independent instance. Only an explicit resume reuses an ID."""
@@ -114,7 +116,11 @@ def running_live(
         raise ValueError("--force requires --resume and --submit")
     source = Path(path).expanduser().read_bytes()
     digest = sha256(source).hexdigest()
-    instance = resolve_instance_id(resume) if resume is not None else str(uuid4())
+    if expected_hash is not None and digest != expected_hash:
+        raise ValueError("Installed strategy definition changed")
+    if resume is not None and new_instance_id is not None:
+        raise ValueError("Cannot resume with a new instance ID")
+    instance = resolve_instance_id(resume) if resume is not None else (new_instance_id or str(uuid4()))
     plan = _load(source)
     account = account_numbers()
     with SQLiteJournal(instance, digest, account) as journal:

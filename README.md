@@ -55,21 +55,82 @@ uv run tradeplans positions add --plan ./plan.yaml
 
 This is a preview, not an order submission. See [TradePlan loading and semantics](docs/tradeplan-loading.md) for the complete strategy language, option structures, repeat policies and action failure handling.
 
-## Local MCP server
+## Managed strategies and local MCP
 
-From the repository root, start the server:
+Back up an existing database with `tradeplans db backup`, then run
+`tradeplans db migrate` for schema 7. Select the environment before starting
+the server or installing a service. Use distinct database paths, credential
+profiles and ports for separate environments.
 
-```powershell
-uv run --locked --extra mcp python -m tradeplans.mcp.server
+```sh
+uv run tradeplans strategy install example.yaml
+uv run tradeplans strategy list
+uv run tradeplans strategy start example
+uv run tradeplans strategy status example
+uv run tradeplans strategy instances example
+uv run tradeplans strategy stop <full-instance-id>
+uv run tradeplans strategy remove example
 ```
 
-The server listens only on `http://127.0.0.1:8000/mcp` using Streamable HTTP.
-It has no authentication. Keep it local. The current tools are credential-free
-protocol examples. Stop the server with Ctrl+C. The optional `mcp` extra is
-separate from the standard CLI installation.
+Use the exact `strategy.id` from YAML for start and remove. An instance is one
+execution with a separate UUID. Inspect it with `strategy instance <full-instance-id>`.
+The CLI registers an existing file in place. MCP accepts YAML text, writes
+`strategies/<strategy.id>.yaml` beside the selected database with exclusive creation,
+and registers that path. Option validation may require authenticated market data.
+There is no update or automatic versioning. Changed bytes prevent execution.
+Removal preserves files and history. Archive or rename files yourself before
+reinstalling. A previous installation's instances remain available for inspection.
 
-Run the in-process protocol tests with
-`uv run --locked --extra mcp python -m unittest tests.test_mcp_server`.
+Each strategy runs as a separate on-demand service under the installing user.
+Linux requires a running systemd user manager. macOS uses launchd in the user's GUI
+session. Windows uses SCM and requires service management permissions. After
+installation configure the returned service_name in services.msc under Log On
+to use the installing Windows account with service logon rights. The initial
+LocalService identity cannot run the strategy. Never send the password in chat.
+Use a stable installed virtual environment and ensure the native account can
+access its credential store. Reinstall after moving Python or changing profiles.
+
+Starts simulate by default using real market data and synthetic fills.
+Simulation state is in memory. Start a new simulation after stopping one.
+Only `strategy start <strategy-id> --submit` allows live orders on a fresh run.
+Use `strategy resume <full-instance-id> --submit` for a resumable live journal.
+A cooperative stop leaves broker orders and positions intact. Reconcile
+unresolved orders before resuming. Outstanding ownership or unresolved orders
+block removal and fresh starts. The manager never automatically restarts a plan.
+
+```sh
+uv run --locked --extra mcp python -m tradeplans.mcp.server --port 8000
+```
+
+Connect a trusted client to `http://127.0.0.1:8000/mcp` over Streamable HTTP.
+This listener has no authentication. Keep it private. Only enable `--allow-live`
+when every local caller is trusted to trade. Each live start or resume also
+requires the literal boolean `submit=true`. No tool accepts an environment override.
+
+Read with `list_strategies`, `get_strategy`, `list_instances`, and `get_instance`.
+Use `install_strategy(strategy_yaml)`, `start_strategy(strategy_id)`,
+`stop_strategy(instance_id)`, `resume_strategy(instance_id)`, and
+`remove_strategy(strategy_id)`. A result includes code, message, environment,
+and records. Check code even on a successful MCP transport response. OK on
+start means the worker initialized and its PID and creation time were verified.
+Inspect status after TIMEOUT or failure before attempting another command.
+
+### Chat client instructions
+
+Keep lookup and execution in separate user requests. Reject any management
+command lacking the literal full target ID in that message, including “resume
+that one” and “find it and stop it”. Never infer an ID from a previous response,
+even for a single match. Ask for explicit live authorization each time. The
+server validates IDs but cannot verify which words the user typed.
+
+A client with Library access can refresh `strategies.json` and `instances.json`
+from the list tools after commands and append timestamp, environment, operation,
+IDs and result code to `activity.jsonl`. Keep these snapshots separate per
+environment. Exclude credentials and YAML. The server has no Library access.
+Treat snapshots as discovery aids and query the service for current state.
+
+Run the integration tests with
+`uv run --locked --extra mcp python -m unittest tests.test_services tests.test_mcp_server`.
 
 ## Package organization
 
