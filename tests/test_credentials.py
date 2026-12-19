@@ -13,9 +13,6 @@ from unittest.mock import Mock, patch
 
 from tradeplans import conf, credentials
 from tradeplans.brokers.schwab import auth
-from tradeplans.cli.commands import auth as command
-from tradeplans.cli.errors import CommandError
-from tradeplans.cli.parser import build_parser
 
 
 class CredentialTests(unittest.TestCase):
@@ -92,6 +89,9 @@ class CredentialTests(unittest.TestCase):
                 auth.status()
 
     def test_hidden_setup(self):
+        from tradeplans.cli.commands import auth as command
+        from tradeplans.cli.parser import build_parser
+
         parser = build_parser()
         for name, account in (
             ("client_id", conf.KEYCHAIN_SERVICE_CLIENT_ID),
@@ -109,6 +109,10 @@ class CredentialTests(unittest.TestCase):
                 self.assertNotIn("private-value", output.getvalue())
 
     def test_no_echo_fallback_or_empty_overwrite(self):
+        from tradeplans.cli.commands import auth as command
+        from tradeplans.cli.errors import CommandError
+        from tradeplans.cli.parser import build_parser
+
         args = build_parser().parse_args(["auth", "set", "client_secret"])
         with patch.object(credentials, "_backend") as factory:
             with (
