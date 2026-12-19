@@ -283,11 +283,6 @@ def build_parser() -> argparse.ArgumentParser:
     strategy_run = strategy_commands.add_parser("run", help="Observe live decisions, simulate fills, or explicitly submit orders")
     strategy_run.add_argument("path", nargs="?", help="Strategy YAML file")
     strategy_run.add_argument("--plan", dest="plan_path", help="Strategy YAML file for execution or filtering --list")
-    strategy_run.add_argument("--also", action="append", metavar="PATH", default=[],
-                              help="Start another live plan in this group (repeatable, requires --submit)")
-    strategy_run.add_argument("--also-resume", action="append", nargs=2, default=[],
-                              metavar=("INSTANCE_ID", "PATH"),
-                              help="Resume another live instance in this group (requires --submit)")
     selection = strategy_run.add_mutually_exclusive_group()
     selection.add_argument("--list", dest="list_runs", action="store_true", help="List persisted strategy instances, unfinished first")
     selection.add_argument("--resume", metavar="INSTANCE_ID", help="Resume a durable instance (requires --submit)")

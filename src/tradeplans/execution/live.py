@@ -1,16 +1,12 @@
-"""Account-scoped live sessions. Independent workers share one durable writer lease."""
+"""One durable live strategy per process. The caller owns scheduling and signals."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor, wait
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
-from math import isfinite
 from pathlib import Path
-from threading import Event, Lock
-from time import monotonic
 from uuid import uuid4
 
 from tradeplans.brokers.schwab.api import account_numbers
@@ -26,12 +22,6 @@ from tradeplans.store.journal import SQLiteJournal
 from tradeplans.strategy.core import Close, OnFailure, Repeat, Strategy
 from tradeplans.strategy.loader import YamlDocumentLoader
 from tradeplans.strategy.resolver import ContractResolver
-
-
-@dataclass(frozen=True)
-class LivePlan:
-    path: str | Path
-    resume: str | None = None
 
 
 @dataclass
@@ -91,28 +81,57 @@ def _load(source: bytes) -> Strategy:
 class _LiveOrder(SchwabOrder):
     """Serialize preflight through submission/link, never the fill polling loop."""
 
-    def __init__(self, *args, gate, service, stop, **kwargs):
+    def __init__(self, *args, service, **kwargs):
         super().__init__(*args, **kwargs)
-        self.gate = gate
         self.service = service
-        self.stop = stop
 
     def _submit_new(self, shutdown_requested):
-        with self.gate:
-            if shutdown_requested():
+        if shutdown_requested and shutdown_requested():
+            return False
+        with self.journal.account_guard(self.service.instrument_keys):
+            if shutdown_requested and shutdown_requested():
                 return False
-            try:
-                self.service.check_orders()
-                self.service.verify_claims(self.service.holdings())
-                if shutdown_requested():
-                    return False
-                return super()._submit_new(shutdown_requested)
-            except BaseException:
-                self.stop.set()
-                raise
+            self.service.check_orders()
+            self.service.verify_claims(self.service.holdings())
+            if shutdown_requested and shutdown_requested():
+                return False
+            return super()._submit_new(shutdown_requested)
 
 
-def _start(plan, journal, account, service, *, resume, force, group):
+@contextmanager
+def running_live(
+    path: str | Path,
+    *,
+    submit: bool,
+    resume: str | None = None,
+    force: bool = False,
+    shutdown_requested: Callable[[], bool] = lambda: False,
+):
+    """Open one independent instance. Only an explicit resume reuses an ID."""
+    if submit is not True:
+        raise ValueError("Live execution requires --submit")
+    if force and not resume:
+        raise ValueError("--force requires --resume and --submit")
+    source = Path(path).expanduser().read_bytes()
+    digest = sha256(source).hexdigest()
+    instance = resolve_instance_id(resume) if resume is not None else str(uuid4())
+    plan = _load(source)
+    account = account_numbers()
+    with SQLiteJournal(instance, digest, account) as journal:
+        service = AccountAdopter(plan, journal, account)
+        with journal.active_instruments(service.instrument_keys):
+            yield _start(
+                plan,
+                journal,
+                account,
+                service,
+                resume=resume is not None,
+                force=force,
+                stopping=shutdown_requested,
+            )
+
+
+def _start(plan, journal, account, service, *, resume, force, stopping):
     startup = StrategyRunnerStartup(journal, service)
     transport = SchwabHTTPTransport(account)
 
@@ -123,9 +142,7 @@ def _start(plan, journal, account, service, *, resume, force, group):
             context=identity,
             transport=transport,
             ownership=journal,
-            gate=group.gate,
             service=service,
-            stop=group.stop,
         )
 
     if force:
@@ -142,136 +159,5 @@ def _start(plan, journal, account, service, *, resume, force, group):
         adopter=service,
         order_builder=builder,
     )
-    runner.shutdown_requested = group.stopping
+    runner.shutdown_requested = stopping
     return LiveSession(journal, service, runner)
-
-
-class LiveGroup:
-    """Nonblocking handle. Workers never install process signal handlers."""
-
-    def __init__(self, shutdown_requested):
-        self.shutdown_requested = shutdown_requested
-        self.stop = Event()
-        self._ready = Event()
-        self.gate = Lock()
-        self.futures = {}
-        self.summaries = []
-
-    def request_stop(self):
-        """Signal all workers without waiting for pending broker I/O."""
-        self.stop.set()
-
-    def stopping(self):
-        return self.stop.is_set() or self.shutdown_requested()
-
-    def wait(self):
-        # Keep the main thread responsive to SIGINT on Windows.
-        pending = set(self.futures.values())
-        while pending:
-            _, pending = wait(pending, timeout=0.1)
-        for future in self.futures.values():
-            future.result()
-
-    def _drive(self, session, interval, once, report):
-        try:
-            self._ready.wait()
-            while not self.stopping():
-                done = session.update()
-                report(session.status())
-                if done or once:
-                    return
-                # Delay from completion, without catch-up bursts.
-                due = monotonic() + interval
-                while not self.stopping() and (remaining := due - monotonic()) > 0:
-                    self.stop.wait(min(remaining, 0.1))
-        except BaseException:
-            self.stop.set()
-            raise
-
-
-@contextmanager
-def running_live(
-    requests: Iterable[LivePlan],
-    *,
-    submit: bool,
-    interval: float = 5,
-    once: bool = False,
-    force: bool = False,
-    shutdown_requested: Callable[[], bool] = lambda: False,
-    on_ready: Callable[[str, LivePlan], None] = lambda instance, spec: None,
-    report: Callable[[dict], None] = lambda status: None,
-):
-    """Prepare all plans before starting workers. Context exit stops and joins them."""
-    group = LiveGroup(shutdown_requested)
-    if not isfinite(interval) or interval <= 0:
-        raise ValueError("Task interval must be positive and finite")
-    if submit is not True:
-        raise ValueError("Live execution requires --submit")
-    batch = tuple(requests)
-    if not batch:
-        raise ValueError("At least one plan required")
-    if force and (len(batch) != 1 or not batch[0].resume):
-        raise ValueError("--force requires a single --resume and --submit")
-    sources = [Path(spec.path).expanduser().read_bytes() for spec in batch]
-    digests = [sha256(source).hexdigest() for source in sources]
-    if len(set(digests)) != len(batch):
-        raise ValueError("Duplicate plan content in live group")
-    ids = [
-        resolve_instance_id(spec.resume) if spec.resume is not None else str(uuid4())
-        for spec in batch
-    ]
-    if len(set(ids)) != len(batch):
-        raise ValueError("Duplicate live instance")
-    plans = [_load(source) for source in sources]
-    account = account_numbers()
-    with SQLiteJournal.group(zip(ids, digests, strict=True), account) as journals:
-        services = [
-            AccountAdopter(plan, journal, account)
-            for plan, journal in zip(plans, journals, strict=True)
-        ]
-        seen = set()
-        for service in services:
-            if seen.intersection(service.instrument_keys):
-                raise ValueError("Concurrent plans must use disjoint instruments")
-            seen.update(service.instrument_keys)
-        sessions = []
-        for spec, plan, journal, service in zip(
-            batch, plans, journals, services, strict=True
-        ):
-            if group.stopping():
-                break
-            sessions.append(
-                _start(
-                    plan,
-                    journal,
-                    account,
-                    service,
-                    resume=spec.resume is not None,
-                    force=force,
-                    group=group,
-                )
-            )
-        with ThreadPoolExecutor(
-            max_workers=len(batch), thread_name_prefix="live"
-        ) as pool:
-            try:
-                for session in sessions:
-                    group.futures[session.journal.instance_id] = pool.submit(
-                        group._drive, session, interval, once, report
-                    )
-                for session, spec in zip(sessions, batch, strict=False):
-                    on_ready(session.journal.instance_id, spec)
-                group._ready.set()
-                yield group
-            finally:
-                interrupted = group.stopping() or any(
-                    not f.done() for f in group.futures.values()
-                )
-                group.stop.set()
-                group._ready.set()
-                wait(group.futures.values())
-                if interrupted:
-                    group.summaries = [
-                        session.record_shutdown() for session in sessions
-                    ]
-        group.wait()

@@ -89,8 +89,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     from sqlite3 import Error as SQLiteError
     try:
         if args.command == "strategy" and args.strategy_command == "run":
-            if (args.also or args.also_resume) and (not args.submit or args.list_runs or args.force):
-                raise CommandError("Additional plans require --submit without --list or --force")
             if args.path is not None and args.plan_path is not None:
                 if Path(args.path).expanduser().resolve() != Path(args.plan_path).expanduser().resolve():
                     raise CommandError("Conflicting strategy YAML paths")

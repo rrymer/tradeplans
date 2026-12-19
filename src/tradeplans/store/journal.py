@@ -1,26 +1,29 @@
 """Durable, single-host execution journal and conservative ownership projection.
 
-One scheduler owns the database lock across all of its instance journals.
+One process owns each active instance. Independent instances share the journal.
 No automatic recovery of uncertain submissions; explicit adoption only.
 """
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
-from dataclasses import replace
-from datetime import datetime
 import hashlib
 import json
 import os
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from tradeplans import conf
+from tradeplans.brokers.schwab.instruments import instrument_key
 from tradeplans.execution.broker import ExecutionContext, ReservationJournal
 from tradeplans.execution.order import OrderInstruction
+from tradeplans.execution.rule_state import RULE_EVENTS, RuleState
 from tradeplans.execution.startup import RecoveredInstance, ReservedOrder
 from tradeplans.execution.state import EventKind, StrategyEvent
-from tradeplans.execution.rule_state import RULE_EVENTS, RuleState
-from tradeplans.strategy.core import EquityPosition, OptionsPosition, LegSide
-from tradeplans.brokers.schwab.instruments import instrument_key
+from tradeplans.locks import LockBusy, file_lock, lock_path
+from tradeplans.strategy.core import EquityPosition, LegSide, OptionsPosition
+
 from . import database
 
 
@@ -87,64 +90,78 @@ class SQLiteJournal(ReservationJournal):
         self.definition_hash = definition_hash
         self.account_key = hashlib.sha256(account_hash.encode()).hexdigest()
         self.path = database.default_db_path() if path is None else Path(path).expanduser().resolve()
-        self._fd: int | None = None
+        self._locks: ExitStack | None = None
         self._owner_pid: int | None = None
-        self._group_owner: SQLiteJournal | None = None
-
-    @classmethod
-    @contextmanager
-    def group(cls, identities, account_hash, *, path=None):
-        """Bind distinct instance journals to one exclusive scheduler lifetime."""
-        journals = [cls(instance, digest, account_hash, path=path)
-                    for instance, digest in identities]
-        if not journals or len({j.instance_id for j in journals}) != len(journals):
-            raise JournalError("Expected distinct live instances")
-        owner, *others = journals
-        if any(j.path != owner.path for j in others):
-            raise JournalError("All instances must use the same database")
-        with owner:
-            try:
-                for journal in others:
-                    journal._group_owner = owner
-                yield tuple(journals)
-            finally:
-                for journal in others:
-                    journal._group_owner = None
+        self._lock_dir = self.path.with_name(self.path.name + ".locks")
 
     def _require_session(self):
-        owner = self._group_owner or self
-        if owner._fd is None or owner._owner_pid != os.getpid():
+        if self._locks is None or self._owner_pid != os.getpid():
             raise JournalError("Acquire the execution session in this process first")
 
     def __enter__(self):
-        if self._fd is not None or self._group_owner is not None:
+        if self._locks is not None:
             raise JournalError("Session already acquired")
-        # Lock all strategy writers for this database, not merely one instance.
-        # This also prevents concurrent strategy ownership decisions for an account.
-        database.initialize(self.path)
-        fd = os.open(str(self.path) + ".execution.lock", os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            os.close(fd)
-            raise JournalError("Another execution session owns this database") from exc
-        except BaseException:
-            os.close(fd)
-            raise
-        self._fd = fd
-        self._owner_pid = os.getpid()
+        with ExitStack() as locks:
+            try:
+                # Older POSIX clients take this same lock exclusively. Keep them
+                # out while allowing all new independent instances to coexist.
+                if os.name != "nt":
+                    legacy = Path(str(self.path) + ".execution.lock")
+                    locks.enter_context(file_lock(legacy, shared=True))
+                instance = lock_path(self._lock_dir, "instance", self.instance_id)
+                locks.enter_context(file_lock(instance))
+            except LockBusy as exc:
+                raise JournalError("Another execution session owns this instance or database") from exc
+            # Serialize initial schema creation only, never the whole run.
+            with file_lock(self._lock_dir / "initialize.lock", timeout=conf.DB_TIMEOUT_SECONDS):
+                database.initialize(self.path)
+            self._owner_pid = os.getpid()
+            self._locks = locks.pop_all()
         return self
 
     def __exit__(self, *_):
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
+        if self._locks is not None:
+            locks, self._locks = self._locks, None
             self._owner_pid = None
+            locks.close()
+
+    @contextmanager
+    def active_instruments(self, instruments):
+        """Retain the disjoint-instrument rule even across fresh instance IDs."""
+        self._require_session()
+        with ExitStack() as locks:
+            for key in sorted(instruments):
+                identity = json.dumps([self.account_key, *key])
+                path = lock_path(self._lock_dir, "instrument", identity)
+                try:
+                    locks.enter_context(file_lock(path))
+                except LockBusy as exc:
+                    raise JournalError("Another live strategy uses this instrument") from exc
+            yield
+
+    @contextmanager
+    def account_guard(self, instruments):
+        """Coordinate the final broker read and decision, outside SQLite transactions."""
+        self._require_session()
+        path = lock_path(self._lock_dir, "account", self.account_key)
+        with file_lock(path, timeout=conf.HTTP_TIMEOUT_SECONDS * 4):
+            with self._transaction() as db:
+                self._check_pending_legs(db, instruments)
+            yield
+
+    def _check_pending_legs(self, db, instruments):
+        # Reservations survive crashes, including the ambiguous pre-link window.
+        # Unknown or malformed evidence must never be treated as an empty order.
+        rows = db.execute("""SELECT a.payload_json FROM action_invocation a
+            JOIN strategy_instance i USING(instance_id)
+            WHERE i.account_key=? AND a.resolved=0""", (self.account_key,))
+        for row in rows:
+            try:
+                legs = _legs(json.loads(row["payload_json"]))
+            except (TypeError, ValueError, KeyError) as exc:
+                raise JournalError("Cannot verify unresolved strategy order legs") from exc
+            if any((asset, symbol) in instruments for asset, symbol, _, _ in legs):
+                raise JournalError("Account has unresolved strategy orders for this instrument")
 
     @contextmanager
     def _transaction(self):
@@ -290,11 +307,7 @@ class SQLiteJournal(ReservationJournal):
                 (self.instance_id, event.kind.value, event.action_path),
             ).fetchone():
                 raise JournalError("Target already adopted")
-            # Unresolved submissions elsewhere may alter account availability.
-            if db.execute("""SELECT 1 FROM action_invocation a
-                JOIN strategy_instance i USING(instance_id)
-                WHERE i.account_key=? AND a.resolved=0""", (self.account_key,)).fetchone():
-                raise JournalError("Account has unresolved strategy orders")
+            self._check_pending_legs(db, requested)
             claims = self._account_owned(db)
             for key, qty in requested.items():
                 actual = holdings.get(key, 0)
@@ -337,6 +350,7 @@ class SQLiteJournal(ReservationJournal):
             if order_id is not None:
                 raise JournalError("New reservation must not have a broker ID")
             legs = _legs(payload)
+            self._check_pending_legs(db, {(asset, symbol) for asset, symbol, _, _ in legs})
             owned = self._owned(db, target)
             if action == "CLOSE":
                 for asset, symbol, side, qty in legs:
@@ -503,7 +517,8 @@ class SQLiteJournal(ReservationJournal):
         previously executed action is replayed. Caller must hold the lock.
         """
         from uuid import uuid4
-        from tradeplans.strategy.core import Advance, Trade, Log
+
+        from tradeplans.strategy.core import Advance, Log, Trade
         if definition_hash != self.definition_hash:
             raise JournalError("Strategy definition differs from pinned journal version")
         strategy.validate_rules(check_style=False).raise_for_errors()

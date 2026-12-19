@@ -734,39 +734,37 @@ The first command starts a fresh durable instance and evaluates one update. The 
 
 `ADOPT` claims a specified quantity of existing long equity shares or single-leg standard long equity option contracts. It does not buy, sell, cancel, or move securities at Schwab. `account.positions.<alias>.quantity` reports the matching account holding; `positions.<alias>.quantity` reports this instance's attributed quantity. Claims are persistent in SQLite. Do not manually trade the same instruments during management; aggregate holdings cannot establish individual lot attribution. There is no ownership-release or abandonment command yet. Test with mocks or an isolated database before adopting real holdings.
 
-### Concurrent live plans
+### Independent live processes
 
-A single process can run multiple plans on the same Schwab account. **These commands
-authorize real broker orders for every named plan.** Use separate instruments. A
-second writer against the same database remains locked out.
+Run one strategy per process. For example, in two separate terminals, each using
+the same local database and credential profile, run one of these commands.
+**Each command authorizes real orders.** Use the offline test below for development.
 
 ```bash
-uv run tradeplans strategy run alpha.yaml --also beta.yaml --submit --once
-uv run tradeplans strategy run alpha.yaml --resume ALPHA_ID --also-resume BETA_ID beta.yaml --submit
+uv run tradeplans strategy run alpha.yaml --submit
+uv run tradeplans strategy run beta.yaml --submit
 ```
 
-Repeat `--also PATH` for fresh instances or `--also-resume INSTANCE_ID PATH` for
-existing ones. Each plan has its own ID and journal. The group shares the polling
-interval. `--once` runs one update per plan and can still wait for order completion.
-Duplicate definitions, overlapping instruments and group-wide `--force` are rejected.
-Startup may commit an activation before a later preflight fails. Check
-`strategy run --list` before retrying. No worker updates until all plans are ready.
+Each invocation stays in the foreground and prints its own instance ID. Start and
+stop them separately. Ctrl+C requests a cooperative stop for that process only.
+Stopping neither cancels broker orders nor sells positions. Use `strategy run --list`
+and an explicit `--resume INSTANCE_ID` after checking the journal. Starting without
+`--resume` always creates a fresh ID. Never configure a supervisor to blindly
+restart the fresh invocation.
 
-The CLI waits in the foreground. A server can instead enter
-`tradeplans.execution.live.running_live` with a list of `LivePlan` objects and
-explicit `submit=True`. Keep the context open while serving requests. Startup
-performs synchronous preflight. The returned handle exposes per-instance futures,
-`request_stop()` and `wait()`. Status callbacks run on worker threads. Exiting the
-context requests a cooperative stop and joins workers before unlocking the database.
+Each active plan must have distinct instruments on that account. This prevents a
+second fresh ID from running against the same position. Separate option contracts
+may share an underlying. The OS releases locks on exit. Unresolved reservations
+still block conflicting submissions and adoptions until reconciled. See
+[database coordination](docs/database.md) for scope and failure behavior.
 
-Plan updates and order polling run independently. The group serializes final
-holdings checks, reservation, submission and broker ID linkage. In-process workers
-coordinate token refresh. Normal completion removes only that worker. A suspension
-or worker error stops the group conservatively. Ctrl+C requests group shutdown
-without canceling orders or liquidating positions. Review pending orders and
-incomplete rules before resuming. This is a fixed group, with no automatic restart.
+Run the isolated multi-process checks without Schwab or live orders:
 
-The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. Treat every plan in a submitted group as authorized for live trading. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
+```bash
+uv run python -m unittest tests.test_process_execution -v
+```
+
+The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. The live flag authorizes broker writes. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
 
 ### Terminal dashboard
 

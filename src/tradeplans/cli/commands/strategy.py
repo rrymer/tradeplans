@@ -173,21 +173,20 @@ def run_group(args: argparse.Namespace, *, primary: Task | None = None) -> None:
 
 
 def run_live(args):
-    """One foreground signal boundary for all authorized plans."""
+    """Run one independent foreground strategy until completion or shutdown."""
     import signal
-    from threading import Lock
+    from math import isfinite
 
-    from tradeplans.execution.live import LivePlan, running_live
+    from tradeplans.execution.live import running_live
 
     if not args.submit:
         raise CommandError("Live execution requires --submit")
     if args.dashboard or args.journal or args.data is not None or args.data_file is not None or args.pretty is not None:
         raise CommandError("Durable mode does not support dashboard or synthetic journal options")
-    plans = [LivePlan(args.path, args.resume)]
-    plans.extend(LivePlan(path) for path in getattr(args, "also", ()))
-    plans.extend(LivePlan(path, instance) for instance, path in getattr(args, "also_resume", ()))
+    if not isfinite(args.interval) or args.interval <= 0:
+        raise CommandError("Task interval must be positive and finite")
     requested = False
-    summaries = []
+    summary = None
 
     def request_shutdown(signum, frame):
         nonlocal requested
@@ -196,36 +195,33 @@ def run_live(args):
     def stopping():
         return requested
 
-    output_lock = Lock()
-
-    def announce(instance, spec):
-        print(f"LIVE: {instance}; broker writes enabled ({spec.path})", flush=True)
-
-    def report(status):
-        with output_lock:
-            print(json.dumps(status), flush=True)
-
     previous = {}
     try:
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous[signum] = signal.signal(signum, request_shutdown)
-        with running_live(plans, submit=args.submit, shutdown_requested=stopping,
-                          force=getattr(args, "force", False), interval=args.interval,
-                          once=args.once, report=report, on_ready=announce) as group:
-            group.wait()
-        summaries = group.summaries
+        with running_live(args.path, submit=args.submit, resume=args.resume,
+                          force=getattr(args, "force", False), shutdown_requested=stopping) as session:
+            print(f"LIVE: {session.journal.instance_id}; broker writes enabled", flush=True)
+
+            def update():
+                done = session.update()
+                print(json.dumps(session.status()), flush=True)
+                return done or args.once
+
+            TaskGroup([Task(update, args.interval)], shutdown_requested=stopping).run()
+            if requested:
+                summary = session.record_shutdown()
     except RuntimeError as exc:
         raise CommandError(str(exc)) from exc
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-    if summaries:
+    if summary is not None:
         print("Shutdown complete; journal committed and execution lock released. "
               "No orders canceled or positions liquidated.", flush=True)
-        for summary in summaries:
-            print(json.dumps(summary), flush=True)
-            if summary["unresolved_invocations"] or summary["incomplete_rule"] is not None:
-                print("Resume requires reconciliation/operator review.", flush=True)
+        print(json.dumps(summary), flush=True)
+        if summary["unresolved_invocations"] or summary["incomplete_rule"] is not None:
+            print("Resume requires reconciliation/operator review.", flush=True)
     return 0
 
 
