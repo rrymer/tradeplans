@@ -107,7 +107,7 @@ class IssuerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             import csv
             file = Path(tmp) / "products.csv"
-            with file.open("w", newline="") as stream:
+            with file.open("w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream).writerows(rows)
             catalog = etfs.fetch_catalog(provider="spdr", file=file)
             self.assertEqual(catalog.symbol.tolist(), ["GLD"])

@@ -79,8 +79,9 @@ POSITION_POLL_SECONDS: 3.5
     def test_first_run_writes_complete_private_file_without_secrets(self):
         config_path = Path(self.tmp.name) / ".tradeplans" / "config.yaml"
         self.assertTrue(conf.ensure_config_file(config_path))
-        self.assertEqual(config_path.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(config_path.parent.stat().st_mode & 0o777, 0o700)
+        if os.name == "posix":
+            self.assertEqual(config_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(config_path.parent.stat().st_mode & 0o777, 0o700)
         parsed = conf.load_overrides(config_path)
         self.assertEqual(parsed, conf._DEFAULTS, {k: (conf._DEFAULTS[k], parsed.get(k))
                                                   for k in conf._DEFAULTS
@@ -171,9 +172,12 @@ POSITION_POLL_SECONDS: 3.5
             "p=build_parser().parse_args(['positions','monitor']); "
             "print(p.interval, conf.KEYCHAIN_ACCOUNT)"
         )
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("TRADEPLANS_")}
+        env.update(HOME=str(home), USERPROFILE=str(home))
         result = subprocess.run(
             [sys.executable, "-c", code],
-            env={**os.environ, "HOME": str(home)},
+            env=env,
             capture_output=True, text=True, check=True,
         )
         self.assertEqual(result.stdout.strip(), "27.0 custom-keychain")
