@@ -75,3 +75,18 @@ across both kinds. Separate uses two prior observations of the same kind.
 Euan Sinclair's *Volatility Trading* (2008), chapter 2, motivates log returns
 and separating overnight and intraday moves. Tradeplans generalizes these
 intervals to arbitrary candles and defines the rolling score independently.
+
+### Optional warm-up policies
+
+The default `warmup="nan"` leaves the first N rows missing.
+With `warmup="expanding"`, a score can start at observation three using
+all preceding observations until N are available. Every reference row
+must be present and the sample standard deviation must be positive.
+
+For retrospective plots, use
+`analytics.zscore(moves["return"], window=60, warmup="backfill")`
+on a series with a complete first window. Each of the first N values
+gets its own score using the first N values' shared mean and sample
+standard deviation. This uses future information. Exclude those scores
+from predictive evaluation. Short, incomplete or constant initial windows
+stay missing. No later gaps are filled. All policies agree from row N+1.

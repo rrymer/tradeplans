@@ -101,10 +101,13 @@ def returns(history: pd.DataFrame, *, mode=None, start=None, end=None, lag=None,
     return result
 
 
-def zscore(values: pd.Series, window: int) -> pd.Series:
+def zscore(values: pd.Series, window: int, *, warmup: str = "nan") -> pd.Series:
     """Compare each value with the preceding window of observations in row order.
 
-    Missing observations occupy a slot. Incomplete or constant windows yield NaN.
+    During the first window, "nan" leaves scores missing, "expanding" uses
+    at least two complete prior rows, and "backfill" fits the first full
+    window to itself (retrospective only). Missing or constant reference
+    windows yield NaN. Later windows always exclude the current value.
     Apply with groupby(...).transform for separate return distributions.
     """
     if not isinstance(values, pd.Series):
@@ -114,6 +117,20 @@ def zscore(values: pd.Series, window: int) -> pd.Series:
     if not values.index.is_monotonic_increasing:
         raise ValueError("observations must be ordered")
     values = _numeric(values)
+    if warmup not in ("nan", "backfill", "expanding"):
+        raise ValueError("warmup must be nan, backfill or expanding")
     prior = values.shift(1).rolling(window)
     scale = prior.std(ddof=1)
-    return (values - prior.mean()) / scale.where((scale > 0) & (prior.max() > prior.min()))
+    scores = (values - prior.mean()) / scale.where((scale > 0) & (prior.max() > prior.min()))
+
+    initial = values.iloc[:window]
+    if warmup == "backfill" and len(initial) == window:
+        # Never borrow a later fit across missing data or a flat first window.
+        if initial.notna().all() and initial.max() > initial.min():
+            scores.iloc[:window] = (initial - initial.mean()) / initial.std(ddof=1)
+    elif warmup == "expanding":
+        past = initial.expanding(min_periods=2)
+        std = past.std(ddof=1)
+        valid = initial.notna().cummin() & (past.max() > past.min()) & (std > 0)
+        scores.iloc[:window] = (initial - past.mean().shift()) / std.where(valid).shift()
+    return scores

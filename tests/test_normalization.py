@@ -111,3 +111,29 @@ class ZScoreTests(unittest.TestCase):
         for window in (True, 1, 0, -1, 2.5, "2d"):
             with self.assertRaises(ValueError):
                 zscore(pd.Series([1, 2]), window)
+
+    def test_backfill_parameters_only(self):
+        x = pd.Series([1, 2, 3, 10, 5], index=[1, 1, 2, 2, 3], name="r")
+        scores = zscore(x, 3, warmup="backfill")
+        np.testing.assert_allclose(scores.iloc[:4], [-1, 0, 1, 8])
+        pd.testing.assert_series_equal(scores.iloc[3:], zscore(x, 3).iloc[3:])
+        pd.testing.assert_series_equal(zscore(x.iloc[:3], 3, warmup="backfill"), scores.iloc[:3])
+
+    def test_no_backfill_across_invalid_windows(self):
+        for data in ([1, 2], [1, np.nan, 3, 4, 5, 6], [2, 2, 2, 3, 4]):
+            x = pd.Series(data)
+            pd.testing.assert_series_equal(zscore(x, 3, warmup="backfill"), zscore(x, 3))
+        x = pd.Series([1, 2, 3, np.nan, 4, 5, 6, 7])
+        pd.testing.assert_series_equal(zscore(x, 3, warmup="backfill").iloc[3:],
+                                       zscore(x, 3).iloc[3:])
+
+    def test_expanding_uses_only_prior_rows(self):
+        x = pd.Series([1, 3, 12, 9, 10])
+        scores = zscore(x, 4, warmup="expanding")
+        self.assertTrue(scores.iloc[:2].isna().all())
+        for i in range(2, len(x)):
+            self.assertAlmostEqual(scores.iloc[i], (x[i] - x[:i].mean()) / x[:i].std())
+        x.iloc[1] = np.nan
+        self.assertTrue(zscore(x, 4, warmup="expanding").isna().all())
+        with self.assertRaises(ValueError):
+            zscore(x, 4, warmup="fill")
