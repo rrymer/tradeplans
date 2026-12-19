@@ -101,14 +101,42 @@ def returns(history: pd.DataFrame, *, mode=None, start=None, end=None, lag=None,
     return result
 
 
-def zscore(values: pd.Series, window: int, *, warmup: str = "nan") -> pd.Series:
-    """Compare each value with the preceding window of observations in row order.
+def _centered_zscore(values: pd.Series, window: int, warmup: str) -> pd.Series:
+    """Include the current row and apply the edge policy at both ends."""
+    clipped = warmup == "expanding"
+    reference = values.rolling(window, center=True, min_periods=2 if clipped else window)
+    mean = reference.mean()
+    scale = reference.std(ddof=1)
+    valid = (scale > 0) & (reference.max() > reference.min())
+    if clipped:
+        # Only the series boundaries may shorten a window. Never skip missing rows.
+        missing = values.isna().rolling(window, center=True, min_periods=1).max()
+        valid &= missing.eq(0)
+    scale = scale.where(valid)
 
-    During the first window, "nan" leaves scores missing, "expanding" uses
-    at least two complete prior rows, and "backfill" fits the first full
-    window to itself (retrospective only). Missing or constant reference
-    windows yield NaN. Later windows always exclude the current value.
-    Apply with groupby(...).transform for separate return distributions.
+    if warmup == "backfill" and len(values) >= window:
+        # Clamp reference positions, preserving invalid fits and duplicate labels.
+        left = window // 2
+        last = len(values) - window + left
+        positions = np.arange(len(values)).clip(left, last)
+        mean = mean.take(positions).set_axis(values.index)
+        scale = scale.take(positions).set_axis(values.index)
+    return (values - mean) / scale
+
+
+def zscore(values: pd.Series, window: int, *, warmup: str = "nan",
+           center: bool = False) -> pd.Series:
+    """Score rows against a prior (default) or centered sample window.
+
+    With center=True the window includes the scored row, window // 2
+    preceding rows and the remaining following rows. This is retrospective.
+    At either boundary, "nan" requires full windows, "expanding" clips
+    to available rows, and "backfill" uses the nearest full window's fit.
+
+    With center=False, "expanding" uses available prior rows during
+    warm-up and "backfill" fits the first full window to itself.
+    All fits require at least two complete observations and positive
+    sample variance. Use groupby(...).transform for separate series.
     """
     if not isinstance(values, pd.Series):
         raise TypeError("values must be a Series")
@@ -119,6 +147,11 @@ def zscore(values: pd.Series, window: int, *, warmup: str = "nan") -> pd.Series:
     values = _numeric(values)
     if warmup not in ("nan", "backfill", "expanding"):
         raise ValueError("warmup must be nan, backfill or expanding")
+    if not isinstance(center, bool):
+        raise TypeError("center must be a boolean")
+    if center:
+        return _centered_zscore(values, window, warmup)
+
     prior = values.shift(1).rolling(window)
     scale = prior.std(ddof=1)
     scores = (values - prior.mean()) / scale.where((scale > 0) & (prior.max() > prior.min()))

@@ -90,3 +90,29 @@ gets its own score using the first N values' shared mean and sample
 standard deviation. This uses future information. Exclude those scores
 from predictive evaluation. Short, incomplete or constant initial windows
 stay missing. No later gaps are filled. All policies agree from row N+1.
+
+### Centered windows for retrospective analysis
+
+Pass `center=True` to include the observation being scored. This changes
+both the reference interval and the interpretation of extreme scores.
+It uses future data when available, so avoid it for live signals or
+predictive backtests. The preceding sections describe `center=False`.
+
+```python
+scores = analytics.zscore(r, window=5, center=True, warmup="expanding")
+```
+
+For seven observations and a window of five, the reference rows are
+numbered from one and include both endpoints.
+
+| warmup | Row 1 | Row 2 | Row 4 | Row 6 | Row 7 |
+| --- | --- | --- | --- | --- | --- |
+| nan | unavailable | unavailable | 2–6 | unavailable | unavailable |
+| expanding | 1–3 | 1–4 | 2–6 | 4–7 | 5–7 |
+| backfill | 1–5 | 1–5 | 2–6 | 3–7 | 3–7 |
+
+With an even window of 60, pandas places 30 earlier rows and 29 later
+rows around the current row. Use 61 for 30 on each side. Only expanding
+can score a series shorter than the requested width. Missing observations
+inside a reference window, fewer than two rows or zero variance yield NaN.
+Backfill reuses parameters at the boundaries and never copies scores.

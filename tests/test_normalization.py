@@ -137,3 +137,40 @@ class ZScoreTests(unittest.TestCase):
         self.assertTrue(zscore(x, 4, warmup="expanding").isna().all())
         with self.assertRaises(ValueError):
             zscore(x, 4, warmup="fill")
+
+
+class CenteredScoreTests(unittest.TestCase):
+    def test_centered_against_explicit_slices(self):
+        values = pd.Series([1., 4., 2., 8., 3., 6., 9.], index=[1, 1, 3, 4, 6, 6, 7], name="r")
+        for n in (0, 1, 3, 5, 7):
+            x = values.iloc[:n]
+            for width in (2, 4, 5, 7, 9):
+                for policy in ("nan", "backfill", "expanding"):
+                    with self.subTest(n=n, window=width, policy=policy):
+                        expected = x.copy() * np.nan
+                        for i in range(n):
+                            start = i - width // 2
+                            if policy == "backfill" and width <= n:
+                                start = min(max(start, 0), n - width)
+                            sample = x.iloc[max(0, start):start + width]
+                            if len(sample) == width or (policy == "expanding" and len(sample) >= 2):
+                                expected.iloc[i] = (x.iloc[i] - sample.mean()) / sample.std()
+                        actual = zscore(x, width, center=True, warmup=policy)
+                        pd.testing.assert_series_equal(actual, expected)
+
+    def test_invalid_references_stay_missing(self):
+        x = pd.Series([1., 1., 1., 3., np.nan, 4., 8.])
+        for policy in ("backfill", "expanding"):
+            z = zscore(x, 3, center=True, warmup=policy)
+            self.assertTrue(z.iloc[[0, 1, 3, 4, 5]].isna().all())
+            self.assertTrue(np.isfinite(z.iloc[2]))
+        self.assertTrue(np.isnan(zscore(x, 3, center=True, warmup="backfill").iloc[-1]))
+        with self.assertRaises(TypeError):
+            zscore(x, 3, center="False")
+
+    def test_centered_grouped_even_window(self):
+        x = pd.Series(np.tile(np.arange(75.), 2))
+        z = x.groupby(x.index // 75).transform(zscore, window=60, center=True, warmup="expanding")
+        self.assertAlmostEqual(z.iloc[75], -14.5 / x.iloc[:30].std())
+        self.assertAlmostEqual(z.iloc[74], 15 / x.iloc[:31].std())
+        self.assertAlmostEqual(z.iloc[30], 0.5 / x.iloc[:60].std())
