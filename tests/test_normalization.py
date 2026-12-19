@@ -174,3 +174,44 @@ class CenteredScoreTests(unittest.TestCase):
         self.assertAlmostEqual(z.iloc[75], -14.5 / x.iloc[:30].std())
         self.assertAlmostEqual(z.iloc[74], 15 / x.iloc[:31].std())
         self.assertAlmostEqual(z.iloc[30], 0.5 / x.iloc[:60].std())
+
+
+class VolumeTests(unittest.TestCase):
+    def setUp(self):
+        from tradeplans.analytics import normalize_volume
+        self.normalize = normalize_volume
+        days = pd.bdate_range("2026-03-05 09:30", periods=6, tz="America/New_York")
+        self.bars = pd.DataFrame([
+            (symbol, (day + pd.Timedelta(minutes=minute)).tz_convert("UTC"),
+             np.exp(i * sign + minute))
+            for i, day in enumerate(days)
+            for symbol, sign in [("A", 1), ("B", -1)] for minute in (0, 5)
+        ], columns=["symbol", "bar_start", "volume"])
+
+    def test_slots_dst_and_input_order(self):
+        bars = self.bars.iloc[::-1].copy()
+        bars.index = [0] * len(bars)
+        result = self.normalize(bars, 2)
+        self.assertTrue(result.index.equals(bars.index))
+        np.testing.assert_allclose(result.vol_log, np.log(bars.volume))
+        np.testing.assert_allclose(result.vol_z.iloc[:4], np.array([-1, -1, 1, 1])*3/math.sqrt(2))
+        self.assertTrue(result.vol_z.iloc[-8:].isna().all())
+
+    def test_all_policies(self):
+        bars = self.bars.iloc[::4].drop(columns="symbol")
+        for center in (False, True):
+            for policy in ("nan", "backfill", "expanding"):
+                result = self.normalize(bars, 3, warmup=policy, center=center)
+                expected = zscore(np.log(bars.volume), 3, warmup=policy, center=center)
+                np.testing.assert_allclose(result.vol_z, expected)
+
+    def test_invalid_volume_and_times(self):
+        bars = self.bars.iloc[::4].copy()
+        bars.iloc[1, 2] = 0
+        result = self.normalize(bars, 2)
+        self.assertTrue(np.isnan(result.vol_log.iloc[1]))
+        self.assertEqual(result.vol_z.notna().tolist(), [False]*4 + [True]*2)
+        for bad in (bars.assign(volume=-1), pd.concat([bars, bars]),
+                    bars.assign(bar_start=bars.bar_start.dt.tz_localize(None))):
+            with self.assertRaises(ValueError):
+                self.normalize(bad, 2)

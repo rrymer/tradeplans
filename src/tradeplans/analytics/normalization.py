@@ -167,3 +167,39 @@ def zscore(values: pd.Series, window: int, *, warmup: str = "nan",
         valid = initial.notna().cummin() & (past.max() > past.min()) & (std > 0)
         scores.iloc[:window] = (initial - past.mean().shift()) / std.where(valid).shift()
     return scores
+
+
+def normalize_volume(bars: pd.DataFrame, window: int, *, center: bool = False,
+                     warmup: str = "nan", timezone: str = "America/New_York") -> pd.DataFrame:
+    """Log-transform volume and score each symbol and exchange-local clock slot.
+
+    Supply one bar frequency with timezone-aware bar_start timestamps and
+    numeric volume. Without a symbol column all rows represent one instrument.
+    Absent sessions consume no slot. Explicit zero or missing volumes consume
+    a slot but have undefined logs. Return vol_log and vol_z in input order.
+    """
+    times = bars["bar_start"]
+    if not isinstance(times.dtype, pd.DatetimeTZDtype) or times.isna().any():
+        raise ValueError("bar_start must contain timezone-aware timestamps")
+    volume = _numeric(bars["volume"])
+    if (volume < 0).any():
+        raise ValueError("negative volume")
+    local = times.dt.tz_convert(timezone).dt.tz_localize(None)
+    work = pd.DataFrame({
+        "symbol": bars["symbol"] if "symbol" in bars else "",
+        "local": local,
+        "vol_log": np.log(volume.where(volume > 0)),
+    }).reset_index(drop=True)
+    if work["symbol"].isna().any() or work.duplicated(["symbol", "local"]).any():
+        raise ValueError("missing symbol or duplicate local bar time")
+    work = work.sort_values("local", ignore_index=False)
+    order = work.index
+    work = work.reset_index(drop=True)
+    slots = work["local"] - work["local"].dt.normalize()
+    if work.empty:
+        work["vol_z"] = zscore(work["vol_log"], window, center=center, warmup=warmup)
+    else:
+        work["vol_z"] = work.groupby(["symbol", slots], sort=False)["vol_log"].transform(
+            zscore, window=window, center=center, warmup=warmup
+        )
+    return work[["vol_log", "vol_z"]].set_axis(order).sort_index().set_axis(bars.index)

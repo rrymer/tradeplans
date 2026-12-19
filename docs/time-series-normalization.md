@@ -116,3 +116,20 @@ rows around the current row. Use 61 for 30 on each side. Only expanding
 can score a series shorter than the requested width. Missing observations
 inside a reference window, fewer than two rows or zero variance yield NaN.
 Backfill reuses parameters at the boundaries and never copies scores.
+
+### Intraday volume
+
+```python
+bars[["vol_log", "vol_z"]] = analytics.normalize_volume(
+    bars, window=60, timezone="America/New_York", center=False, warmup="nan"
+)
+```
+
+Pass one frequency at a time. Use timezone-aware bar_start values, volume
+in consistent units and a symbol column for multiple instruments. Each 09:30
+bar is compared with preceding 09:30 bars for that symbol across sessions,
+even across daylight saving changes. The transform applies natural log to
+volume before using the same zscore policies above. Missing sessions are
+skipped. Explicit missing or zero volumes invalidate their log and any
+reference window containing it. Negative volumes raise an error.
+The output retains the input index and order. No price data is required.
