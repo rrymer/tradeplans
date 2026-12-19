@@ -1,10 +1,77 @@
-# Time series normalization
+# Returns and rolling z-scores
 
-Implementation plan for issue #84.
+Use one instrument per DataFrame, ordered oldest first with a unique increasing
+index. If a datetime column is present, it must also increase strictly.
+Only the selected lowercase price fields are required.
 
-- Expose chronological open-to-close and previous-close-to-open simple returns from ordered OHLC data, retaining gaps and distinguishing return types. The initial between-candle return is unavailable.
-- Expose rolling z-score normalization with an observation-count window, independent of elapsed time. No future data may enter the calculation.
-- Specify output indexing, current-observation inclusion, standard deviation convention, warm-up, missing values and zero-variance behavior before implementation.
-- Add unittest coverage and notebook-friendly usage examples.
+```python
+import pandas as pd
+from tradeplans import analytics
 
-This document records the initial scope only; implementation is pending. HMMs, backtesting and gap removal are out of scope.
+history = pd.DataFrame({
+    "open":  [100, 80, 106, 97],
+    "high":  [115, 105, 108, 99],
+    "low":   [98, 78, 91, 90],
+    "close": [110, 100, 95, 98],
+})
+
+moves = analytics.returns(history)
+moves["pooled"] = analytics.zscore(moves["return"], window=2)
+moves["separate"] = moves.groupby("kind")["return"].transform(
+    analytics.zscore, window=2
+)
+highs = analytics.returns(history, start="high", end="high", lag=1)
+ranges = analytics.returns(history, start="low", end="high")
+opens = analytics.returns(history, mode="open_to_open", terminal="close")
+print(moves)
+```
+
+## Price intervals
+
+Returns default to the natural log of end price divided by start price.
+Use `method="simple"` for the ratio minus one. Log returns add across
+contiguous intervals. Simple returns compound by multiplying one plus each return.
+
+| mode | Start | End |
+| --- | --- | --- |
+| between | Previous close | Current open |
+| within | Current open | Current close |
+| both (default) | Between then within | Two rows per candle |
+| open_to_open | Previous open | Current open |
+| close_to_close | Previous close | Current close |
+
+For custom ratios, omit mode and set start and end independently to open,
+high, low or close. The start comes from the same candle by default, or
+the preceding candle with lag=1. High and low reveal no intrabar ordering.
+Low to high measures log range and reversing the fields negates it.
+Neither establishes a tradable path. Observed prices must be finite and
+positive. Missing endpoints yield NaN without filling or skipping candles.
+
+## When a return becomes available
+
+The output keeps the **ending** candle index. Use phase to distinguish
+rows with the same index. Open is available first. Treat high, low and close
+as known only at candle completion. Supply both open_time and close_time
+columns for exact available_at values. Otherwise the index identifies the
+candle and phase identifies the event. A candle label alone can be too early
+for a backtest. Keep the original row order when events share a timestamp.
+
+Adjacent returns begin with NaN because the first candle has no predecessor.
+For open_to_open, the last regular row ends at the final open. There is no
+forward observation starting there until another open arrives. To finish the
+path at the last actual close, terminal="close" appends a row with kind
+terminal. This is a shorter interval. Use the default terminal="missing"
+for consistent intervals across successive data snapshots. Input prices stay intact.
+
+## Window semantics
+
+The score subtracts the mean of the preceding N rows and divides by their
+sample standard deviation (ddof=1). N is an integer of at least two. The
+current row never contributes to its own reference window. Missing rows
+consume a slot. The score is NaN for a missing current value, incomplete
+window or zero variance. In the example, pooled uses the last two rows
+across both kinds. Separate uses two prior observations of the same kind.
+
+Euan Sinclair's *Volatility Trading* (2008), chapter 2, motivates log returns
+and separating overnight and intraday moves. Tradeplans generalizes these
+intervals to arbitrary candles and defines the rolling score independently.

@@ -1,0 +1,113 @@
+import itertools
+import math
+import unittest
+
+import numpy as np
+import pandas as pd
+
+from tradeplans.analytics import returns, zscore
+
+
+class ReturnTests(unittest.TestCase):
+    def setUp(self):
+        self.data = pd.DataFrame(
+            {"open": [100, 80, 106, 97], "close": [110, 100, 95, 98],
+             "high": [115, 105, 108, 99], "low": [98, 78, 91, 90]},
+            index=pd.Index([1, 4, 6, 15], name="bar"),
+        )
+
+    def test_interleaving_and_reconstruction(self):
+        original = self.data.copy()
+        both = returns(self.data)
+        self.assertEqual(both.index.tolist(), [1, 1, 4, 4, 6, 6, 15, 15])
+        self.assertEqual(both.kind.tolist(), ["between", "within"] * 4)
+        self.assertTrue(math.isnan(both["return"].iloc[0]))
+        for kind in ("between", "within"):
+            pd.testing.assert_frame_equal(both[both.kind == kind], returns(self.data, mode=kind))
+        gap, body = (both["return"].iloc[i::2] for i in (0, 1))
+        np.testing.assert_allclose(gap + body, returns(self.data, mode="close_to_close")["return"])
+        path = 100 * np.exp(both["return"].iloc[1:].cumsum())
+        np.testing.assert_allclose(path, [110, 80, 100, 106, 95, 97, 98])
+        pd.testing.assert_frame_equal(self.data, original)
+
+    def test_simple_compounding(self):
+        r = returns(self.data, method="simple")["return"]
+        self.assertAlmostEqual((1 + r.iloc[2]) * (1 + r.iloc[3]), 100 / 110)
+
+    def test_endpoints(self):
+        for a, b, lag in itertools.product(self.data, self.data, (0, 1)):
+            with self.subTest(start=a, end=b, lag=lag):
+                out = returns(self.data, start=a, end=b, lag=lag)
+                self.assertAlmostEqual(out["return"].iloc[1],
+                                       math.log(self.data[b].iloc[1] / self.data[a].iloc[1-lag]))
+                self.assertEqual(out.phase.iloc[1],
+                                 "open" if b == "open" and (lag or a == "open") else "close")
+                self.assertEqual(tuple(out.iloc[1][["start", "end", "lag"]]), (a, b, lag))
+
+    def test_availability_and_terminal(self):
+        data = self.data.assign(open_time=[1, 4, 6, 15], close_time=[2, 6, 7, 16])
+        self.assertEqual(returns(data).available_at.tolist(), [1, 2, 4, 6, 6, 7, 15, 16])
+        strict = returns(data, mode="open_to_open")
+        self.assertEqual(strict.available_at.tolist(), [1, 4, 6, 15])
+        np.testing.assert_allclose(strict["return"], [np.nan, math.log(.8),
+                                                      math.log(106/80), math.log(97/106)])
+        out = returns(data, mode="open_to_open", terminal="close")
+        pd.testing.assert_frame_equal(out.iloc[:-1], strict)
+        self.assertEqual(out.kind.iloc[-1], "terminal")
+        self.assertEqual(out.available_at.iloc[-1], 16)
+        self.assertAlmostEqual(out["return"].iloc[-1], math.log(98/97))
+        data.loc[4, "open_time"] = 1
+        with self.assertRaises(ValueError):
+            returns(data)
+
+    def test_missing_no_bridging(self):
+        data = self.data.astype(float)
+        data.loc[4, "close"] = np.nan
+        self.assertEqual(returns(data)["return"].isna().tolist(),
+                         [True, False, False, True, True, False, False, False])
+        self.assertTrue(returns(data.head(0)).empty)
+
+    def test_invalid_inputs(self):
+        for options in (dict(start="bid", end="close"), dict(mode="bad"),
+                        dict(start="open", end="low", lag=-1), dict(terminal="close"),
+                        dict(method="bad"), dict(mode="both", start="open", end="low")):
+            with self.assertRaises(ValueError):
+                returns(self.data, **options)
+        for data in (self.data.iloc[::-1], self.data.drop(columns="close"),
+                     self.data.assign(open=0), self.data.assign(close=np.inf),
+                     self.data.assign(datetime=[1, 3, 2, 4])):
+            with self.assertRaises(ValueError):
+                returns(data)
+
+    def test_no_future_leakage(self):
+        for mode in ("both", "open_to_open", "close_to_close"):
+            full = returns(self.data, mode=mode)
+            prefix = returns(self.data.iloc[:-1], mode=mode)
+            pd.testing.assert_frame_equal(full.iloc[:len(prefix)], prefix)
+            pd.testing.assert_series_equal(zscore(full["return"], 2).iloc[:len(prefix)],
+                                           zscore(prefix["return"], 2))
+
+    def test_independent_scaling(self):
+        out = returns(self.data)
+        scores = out.groupby("kind")["return"].transform(zscore, window=2)
+        self.assertEqual(scores.notna().tolist(), [False]*5 + [True]*3)
+        for kind in ("between", "within"):
+            pd.testing.assert_series_equal(scores[out.kind == kind],
+                                           zscore(returns(self.data, mode=kind)["return"], 2))
+
+
+class ZScoreTests(unittest.TestCase):
+    def test_preceding_sample_window(self):
+        x = pd.Series([1, 3, 12, 9], index=[1, 4, 7, 99], name="x")
+        expected = pd.Series([np.nan, np.nan, 10/math.sqrt(2), 1.5/math.sqrt(40.5)],
+                             index=x.index, name=x.name)
+        pd.testing.assert_series_equal(zscore(x, 2), expected)
+
+    def test_constant_and_missing_windows(self):
+        x = pd.Series([1, 1, 3, pd.NA, 2, 4, 5], dtype="Float64")
+        np.testing.assert_allclose(zscore(x, 2), [np.nan]*6 + [math.sqrt(2)])
+
+    def test_invalid_windows(self):
+        for window in (True, 1, 0, -1, 2.5, "2d"):
+            with self.assertRaises(ValueError):
+                zscore(pd.Series([1, 2]), window)
