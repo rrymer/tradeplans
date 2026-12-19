@@ -55,32 +55,21 @@ uv run tradeplans positions add --plan ./plan.yaml
 
 This is a preview, not an order submission. See [TradePlan loading and semantics](docs/tradeplan-loading.md) for the complete strategy language, option structures, repeat policies and action failure handling.
 
-## Local MCP demo
+## Local MCP server
 
-From the repository root, start the server in one terminal.
+From the repository root, start the server:
 
 ```powershell
 uv run --locked --extra mcp python -m tradeplans.mcp.server
 ```
 
-Leave it running and open a second terminal in the same directory.
-
-```powershell
-uv run --locked --extra mcp python -m tradeplans.mcp.client
-```
-
-The client lists the two tools, calls `hello` with the name Rich, and asks
-`generate_random_number` for an integer from 0 through 100 inclusive.
-Look for the greeting and number in the client terminal and successful
-POST requests in the server terminal. Stop the server with Ctrl+C.
-
 The server listens only on `http://127.0.0.1:8000/mcp` using Streamable HTTP.
-It has no authentication. Keep it local. Neither process requires a Schwab
-account, an OpenAI key, or a configured ChatGPT connection. The optional
-`mcp` extra is separate from the standard CLI installation.
+It has no authentication. Keep it local. The current tools are credential-free
+protocol examples. Stop the server with Ctrl+C. The optional `mcp` extra is
+separate from the standard CLI installation.
 
 Run the in-process protocol tests with
-`uv run --locked --extra mcp python -m unittest tests.test_mcp_demo`.
+`uv run --locked --extra mcp python -m unittest tests.test_mcp_server`.
 
 ## Package organization
 

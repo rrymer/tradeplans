@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 
 @unittest.skipUnless(find_spec("mcp"), "install the mcp extra to run MCP tests")
-class DemoTests(unittest.IsolatedAsyncioTestCase):
+class MCPServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery_and_greeting(self):
         from mcp import Client
         from tradeplans.mcp.server import server
