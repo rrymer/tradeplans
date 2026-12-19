@@ -154,6 +154,12 @@ class Order(ABC):
     def cancel(self) -> None:
         """Request cancellation; success does not imply canceled."""
 
+    def _submit_new(self, shutdown_requested) -> bool:
+        # No stop check between durable reservation and broker ID linkage.
+        self.reserve()
+        self.submit()
+        return True
+
     def execute(self, *, poll_seconds: float = 5.0,
                 wait: Callable[[float], None] = time.sleep,
                 shutdown_requested: Callable[[], bool] | None = None) -> OrderOutcome:
@@ -171,10 +177,8 @@ class Order(ABC):
         cancellation = isinstance(self.source_action, Cancel)
         if shutdown_requested is not None and shutdown_requested():
             return OrderOutcome.SHUTDOWN
-        if not self.is_restored:
-            # Do not inspect the stop flag between reserve and submit/link.
-            self.reserve()
-            self.submit()
+        if not self.is_restored and not self._submit_new(shutdown_requested):
+            return OrderOutcome.SHUTDOWN
         while True:
             if shutdown_requested is not None and shutdown_requested():
                 return OrderOutcome.SHUTDOWN

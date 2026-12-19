@@ -2,7 +2,7 @@
 
 TradePlans is a Python library for defining, validating, monitoring and, ultimately, executing declarative trading strategies. Charles Schwab is the current broker integration. The command-line interface provides account monitoring, market data, analytics, alerts, explicit order submission and strategy previews.
 
-**Development status:** YAML loading, diagnostic execution, synthetic playback, durable journal/recovery primitives and explicit read-only broker adoption are implemented. Automated strategy order submission remains disabled. Live order authorization, complete account reconciliation and production order-factory wiring are still required.
+**Development status:** YAML loading, diagnostic execution, synthetic playback, durable journal/recovery primitives and explicit read-only broker adoption are implemented. Explicit `strategy run --submit` can send real orders. Use synthetic playback for offline testing.
 
 ## Create a strategy
 
@@ -734,7 +734,37 @@ The first command starts a fresh durable instance and evaluates one update. The 
 
 `ADOPT` claims a specified quantity of existing long equity shares or single-leg standard long equity option contracts. It does not buy, sell, cancel, or move securities at Schwab. `account.positions.<alias>.quantity` reports the matching account holding; `positions.<alias>.quantity` reports this instance's attributed quantity. Claims are persistent in SQLite. Do not manually trade the same instruments during management; aggregate holdings cannot establish individual lot attribution. There is no ownership-release or abandonment command yet. Test with mocks or an isolated database before adopting real holdings.
 
-The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. A triggered trade action suspends rather than submitting. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
+### Independent live processes
+
+Run one strategy per process. For example, in two separate terminals, each using
+the same local database and credential profile, run one of these commands.
+**Each command authorizes real orders.** Use the offline test below for development.
+
+```bash
+uv run tradeplans strategy run alpha.yaml --submit
+uv run tradeplans strategy run beta.yaml --submit
+```
+
+Each invocation stays in the foreground and prints its own instance ID. Start and
+stop them separately. Ctrl+C requests a cooperative stop for that process only.
+Stopping neither cancels broker orders nor sells positions. Use `strategy run --list`
+and an explicit `--resume INSTANCE_ID` after checking the journal. Starting without
+`--resume` always creates a fresh ID. Never configure a supervisor to blindly
+restart the fresh invocation.
+
+Each active plan must have distinct instruments on that account. This prevents a
+second fresh ID from running against the same position. Separate option contracts
+may share an underlying. The OS releases locks on exit. Unresolved reservations
+still block conflicting submissions and adoptions until reconciled. See
+[database coordination](docs/database.md) for scope and failure behavior.
+
+Run the isolated multi-process checks without Schwab or live orders:
+
+```bash
+uv run python -m unittest tests.test_process_execution -v
+```
+
+The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. The live flag authorizes broker writes. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
 
 ### Terminal dashboard
 

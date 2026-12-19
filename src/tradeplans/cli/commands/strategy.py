@@ -173,108 +173,54 @@ def run_group(args: argparse.Namespace, *, primary: Task | None = None) -> None:
 
 
 def run_live(args):
-    """Run an explicitly authorized durable live strategy session."""
+    """Run one independent foreground strategy until completion or shutdown."""
+    import signal
+    from math import isfinite
+
+    from tradeplans.execution.live import running_live
+
     if not args.submit:
         raise CommandError("Live execution requires --submit")
-    from tradeplans.brokers.schwab.api import account_numbers
-    from tradeplans.execution.adoption import AccountAdopter
-    from tradeplans.execution.startup import StrategyRunnerStartup, StartupReconciliationError
-    from tradeplans.store.instances import resolve_instance_id
-    from tradeplans.store.journal import SQLiteJournal, JournalError
-    from tradeplans.strategy.loader import YamlDocumentLoader
-    from tradeplans.strategy.resolver import ContractResolver
-    from tradeplans.brokers.schwab.contracts import resolve_option
-    from tradeplans.brokers.schwab.order import SchwabOrder
-    from tradeplans.brokers.schwab.transport import SchwabHTTPTransport
-    from tradeplans.strategy.core import Trade, Close, Cancel, Repeat, OnFailure
-    from tradeplans.execution.state import EventKind
-    import signal
-
     if args.dashboard or args.journal or args.data is not None or args.data_file is not None or args.pretty is not None:
         raise CommandError("Durable mode does not support dashboard or synthetic journal options")
-    source = Path(args.path).expanduser().read_bytes()
-    plan = YamlDocumentLoader(resolver=ContractResolver(resolve_option)).load(source.decode("utf-8-sig"))
-    # First live slice: only existing, explicitly attributed exposure.
-    # Entry, repeat reservations and cancellation need separate review.
-    for step in plan.steps.values():
-        for rule in step.rules:
-            for action in rule.actions:
-                if isinstance(action, Close) and (rule.repeat is not Repeat.ONCE or action.on_failure is not OnFailure.SUSPEND):
-                    raise CommandError("Live CLOSE requires ONCE and SUSPEND")
-    digest = sha256(source).hexdigest()
-    instance = resolve_instance_id(args.resume) if args.resume else str(uuid4())
-    account = account_numbers()
+    if not isfinite(args.interval) or args.interval <= 0:
+        raise CommandError("Task interval must be positive and finite")
     requested = False
-    shutdown_summary = None
+    summary = None
+
+    def request_shutdown(signum, frame):
+        nonlocal requested
+        requested = True
+
+    def stopping():
+        return requested
+
+    previous = {}
     try:
-        with SQLiteJournal(instance, digest, account) as journal:
-            service = AccountAdopter(plan, journal, account)
-            startup = StrategyRunnerStartup(journal, service)
-            method = startup.resume if args.resume else startup.start
-            transport = SchwabHTTPTransport(account)
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous[signum] = signal.signal(signum, request_shutdown)
+        with running_live(args.path, submit=args.submit, resume=args.resume,
+                          force=getattr(args, "force", False), shutdown_requested=stopping) as session:
+            print(f"LIVE: {session.journal.instance_id}; broker writes enabled", flush=True)
 
-            def builder(instruction, event_journal, identity):
-                # Recheck actual holdings and conflicting orders immediately
-                # before construction; journal validates the owned close.
-                service.check_orders()
-                service.verify_claims(service.holdings())
-                return SchwabOrder(instruction, journal=event_journal,
-                                   context=identity, transport=transport, ownership=journal)
-
-            if getattr(args, "force", False):
-                if not args.resume:
-                    raise CommandError("--force requires --resume and --submit")
-                journal.force_resume(plan, definition_hash=digest, reconciler=service)
-            runner = method(instance, strategy=plan, definition_hash=digest,
-                            event_journal=journal, observations=service.snapshot,
-                            adopter=service, order_builder=builder)
-            print(f"LIVE: {instance}; broker writes enabled", flush=True)
             def update():
-                done = runner.update()
-                if runner.suspended:
-                    raise CommandError(runner.suspend_reason)
-                print(json.dumps({"instance_id": instance, "step": runner.active_step_key,
-                                  "owned": service.owned_quantities()}), flush=True)
-                return done or args.once or runner.get_step().is_terminal
-            def request_shutdown(signum, frame):
-                # No I/O, cancellation, exception or journal call from the
-                # signal handler. Repeated signals remain cooperative.
-                nonlocal requested
-                requested = True
+                done = session.update()
+                print(json.dumps(session.status()), flush=True)
+                return done or args.once
 
-            def stopping():
-                return requested
-
-            runner.shutdown_requested = stopping
-            previous = {}
-            try:
-                for signum in (signal.SIGINT, signal.SIGTERM):
-                    previous[signum] = signal.signal(signum, request_shutdown)
-                TaskGroup([Task(update, args.interval)], shutdown_requested=stopping).run()
-                if requested:
-                    # Read the authoritative persisted state only after the
-                    # order/runner has returned from its critical section.
-                    recovered = journal.recover(instance)
-                    pending = recovered.pending_order
-                    shutdown_summary = {
-                        "instance_id": instance,
-                        "step": runner.active_step_key,
-                        "incomplete_rule": recovered.incomplete_rule,
-                        "pending_order_id": pending.order_id if pending else None,
-                        "unresolved_invocations": list(recovered.unresolved_invocations),
-                    }
-                    runner._record(EventKind.RUN_SHUTDOWN_REQUESTED, data=shutdown_summary)
-                    runner._record(EventKind.RUN_SHUTDOWN_COMPLETED, data=shutdown_summary)
-            finally:
-                for signum, handler in previous.items():
-                    signal.signal(signum, handler)
-    except (JournalError, StartupReconciliationError, NotImplementedError, RuntimeError) as exc:
+            TaskGroup([Task(update, args.interval)], shutdown_requested=stopping).run()
+            if requested:
+                summary = session.record_shutdown()
+    except RuntimeError as exc:
         raise CommandError(str(exc)) from exc
-    if shutdown_summary is not None:
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if summary is not None:
         print("Shutdown complete; journal committed and execution lock released. "
               "No orders canceled or positions liquidated.", flush=True)
-        print(json.dumps(shutdown_summary), flush=True)
-        if shutdown_summary["unresolved_invocations"] or shutdown_summary["incomplete_rule"] is not None:
+        print(json.dumps(summary), flush=True)
+        if summary["unresolved_invocations"] or summary["incomplete_rule"] is not None:
             print("Resume requires reconciliation/operator review.", flush=True)
     return 0
 

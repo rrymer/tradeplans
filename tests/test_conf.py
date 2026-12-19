@@ -59,7 +59,8 @@ class EnvironmentConfigurationTests(unittest.TestCase):
         import sys
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("TRADEPLANS_")}
-        env.update(HOME=str(root / "home"), **overrides)
+        home = str(root / "home")
+        env.update(HOME=home, USERPROFILE=home, **overrides)
         result = subprocess.run([sys.executable, "-c", code], env=env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -102,9 +103,10 @@ assert database.backup().parent == conf.ENV_DIR / "backups"
             cfg = root / "custom.yaml"
             cfg.write_text("DB_PATH: /yaml.sqlite3\nDB_BACKUP_DIR: /yaml-backups\n")
             self.run_python(root, """
+import os
 from tradeplans import conf
 assert conf.CONFIG_PATH.name == "custom.yaml"
-assert conf.DB_PATH.endswith("/override.sqlite3")
+assert conf.DB_PATH == os.environ["TRADEPLANS_DB_PATH"]
 assert conf.DB_BACKUP_DIR == "/yaml-backups"
 assert conf.ISOLATED_ENVIRONMENT
 """, TRADEPLANS_ENV_DIR=str(root / ".test"),

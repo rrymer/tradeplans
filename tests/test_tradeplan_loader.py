@@ -126,10 +126,13 @@ class LoaderTests(unittest.TestCase):
         stub = Stub()
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "plan.custom"
-            path.write_text(VALID, encoding="utf-8")
-            result = get_loader(path, loader=stub).load()
-            self.assertEqual(result.id, "demo")
-            self.assertEqual(stub.source, VALID)
+            for newline in ("\n", "\r\n"):
+                with self.subTest(newline=newline):
+                    source = VALID.replace("\n", newline)
+                    path.write_bytes(source.encode("utf-8"))
+                    result = get_loader(path, loader=stub).load()
+                    self.assertEqual(result.id, "demo")
+                    self.assertEqual(stub.source, source)
 
     def test_file_errors(self):
         with self.assertRaises(FileNotFoundError):

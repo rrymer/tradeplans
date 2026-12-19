@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import secrets
 import threading
 import time
@@ -10,9 +11,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 from tradeplans import conf, credentials
+from tradeplans.locks import file_lock, lock_path
 
 AUTHORIZE_URL = "https://api.schwabapi.com/v1/oauth/authorize"
 TOKEN_URL = "https://api.schwabapi.com/v1/oauth/token"
@@ -102,7 +106,32 @@ def status() -> dict[str, object]:
     }
 
 
+# Automatic refresh calls the explicit refresh API under this same guard.
+# Scope by credential namespace, even if two configs use different databases.
+_token_owner = threading.local()
+
+
+@contextmanager
+def _token_guard():
+    pid = os.getpid()
+    if getattr(_token_owner, "pid", None) == pid:
+        yield
+        return
+    path = lock_path(Path.home() / ".tradeplans" / "locks", "oauth", conf.KEYCHAIN_ACCOUNT)
+    with file_lock(path, timeout=conf.HTTP_TIMEOUT_SECONDS * 2):
+        _token_owner.pid = pid
+        try:
+            yield
+        finally:
+            _token_owner.pid = None
+
+
 def refresh_access_token() -> str:
+    with _token_guard():
+        return _refresh_token()
+
+
+def _refresh_token() -> str:
     refresh = get_secret("refresh_token")
     if not refresh:
         raise AuthError("No stored refresh token. Run 'auth login' interactively.")
@@ -112,6 +141,17 @@ def refresh_access_token() -> str:
 
 
 def get_access_token(*, allow_interactive: bool = False) -> str:
+    try:
+        with _token_guard():
+            return _access_token()
+    except AuthError:
+        if not allow_interactive:
+            raise
+    # Never hold the refresh lock while waiting for the browser.
+    return login()
+
+
+def _access_token() -> str:
     token = get_secret("access_token")
     expires = get_secret("access_expires_at")
     try:
@@ -120,12 +160,7 @@ def get_access_token(*, allow_interactive: bool = False) -> str:
         valid = False
     if valid:
         return token
-    try:
-        return refresh_access_token()
-    except AuthError:
-        if not allow_interactive:
-            raise
-    return login()
+    return refresh_access_token()
 
 
 def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
@@ -189,10 +224,11 @@ def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
         raise AuthError("Timed out waiting for Schwab OAuth callback")
     if "error" in outcome:
         raise AuthError(f"Schwab authorization denied: {outcome['error']}")
-    payload = _token_request({
-        "grant_type": "authorization_code",
-        "code": outcome["code"],
-        "redirect_uri": conf.REDIRECT_URI,
-    })
-    _save_tokens(payload)
-    return payload["access_token"]
+    with _token_guard():
+        payload = _token_request({
+            "grant_type": "authorization_code",
+            "code": outcome["code"],
+            "redirect_uri": conf.REDIRECT_URI,
+        })
+        _save_tokens(payload)
+        return payload["access_token"]

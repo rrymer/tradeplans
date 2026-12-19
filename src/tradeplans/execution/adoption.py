@@ -184,6 +184,12 @@ class AccountAdopter:
         if type(quantity) is not int or quantity <= 0:
             raise JournalError("Invalid adoption quantity")
         requested = {key: quantity * ratio for key, ratio in legs.items()}
+        if self.journal.durable:
+            with self.journal.account_guard(requested):
+                return self._claim(action, step, action_path, invocation_id, quantity, legs, requested)
+        return self._claim(action, step, action_path, invocation_id, quantity, legs, requested)
+
+    def _claim(self, action, step, action_path, invocation_id, quantity, legs, requested):
         self.check_orders()
         holdings = self.holdings()
         self.verify_claims(holdings)
