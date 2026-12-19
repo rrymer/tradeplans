@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import unittest
 
-from tradeplans.strategy.contracts import Equity, Literal, Option, OptionRight, SettlementType, ExerciseType
+from tradeplans.strategy.contracts import Stream, Equity, Literal, Option, OptionRight, SettlementType, ExerciseType
 from tradeplans.strategy.core import (
     Advance, Buy, Cancel, Close, EquityPosition, LegSide, Log,
     Open, OptionLeg, OptionsPosition, OrderKind, OrderSpec, PriceEffect,
@@ -22,6 +22,7 @@ def equity_plan(*, manage_rules=None, steps=None):
     return Strategy(
         id="test-strategy", name="test", entry=steps["manage"], steps=steps,
         positions={"short_xyz": position},
+        streams=(Stream("xyz", "SCHWAB:XYZ", "quote"),),
     )
 
 
@@ -134,6 +135,8 @@ class CoreContractTests(unittest.TestCase):
                                       limit_price=Literal(5), price_effect=PriceEffect.CREDIT))),
         ))
         plan = Strategy(id="spread", name="spread", entry=enter, steps={"enter": enter},
+                        streams=tuple(Stream(str(i), "SCHWAB:" + s.name, "quote")
+                                      for i, s in enumerate(position.symbols)),
                         positions={"credit": position})
         assert plan.validate_rules().valid
         assert len(position.symbols) == 2

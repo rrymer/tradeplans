@@ -15,6 +15,9 @@ strategy:
   id: scoped
   name: Scoped parameters
   parameters: {target_quantity: 99}
+  streams:
+    qqq: {source: "SCHWAB:QQQ", timeframe: quote}
+    quote0: {source: "SCHWAB:SPY", timeframe: quote}
   positions:
     shares:
       type: EQUITY
@@ -93,7 +96,7 @@ class PositionParameterTests(TestCase):
                           strike=Decimal("500"), right=Option.Right.CALL,
                           multiplier=Decimal("100"), settlement_type=Option.Settlement.PHYSICAL,
                           exercise_type=Option.Exercise.AMERICAN)
-        source = PLAN.replace("type: EQUITY\n      symbol: SPY",
+        source = PLAN.replace("SCHWAB:SPY", f"SCHWAB:{symbol}").replace("type: EQUITY\n      symbol: SPY",
             'type: OPTIONS\n      legs: [{symbol: "' + symbol + '", side: BUY}]').replace("action: BUY", "action: OPEN")
         plan = YamlDocumentLoader(resolver=ContractResolver({symbol: contract}.get)).load(source)
         self.assertEqual(plan.positions["shares"].parameters["target_quantity"], 4)

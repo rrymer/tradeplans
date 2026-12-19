@@ -14,6 +14,8 @@ PLAN = """
 strategy:
   id: adopt_test
   name: Adoption test
+  streams:
+    quote0: {source: "SCHWAB:SPY", timeframe: quote}
   positions:
     shares: {type: EQUITY, symbol: SPY}
   entry: enter
@@ -233,7 +235,9 @@ class SpreadAdoptionTests(TestCase):
         from tradeplans.strategy.resolver import ContractResolver
         from tests.test_contract_resolver import contract, NAME
         other = "SPXW  261218P05950000"
-        source = PLAN.replace("shares: {type: EQUITY, symbol: SPY}", f"""shares:
+        source = PLAN.replace("SCHWAB:SPY", f"SCHWAB:{NAME}").replace(
+            "  positions:", f'    quote1: {{source: "SCHWAB:{other}", timeframe: quote}}\n  positions:'
+        ).replace("shares: {type: EQUITY, symbol: SPY}", f"""shares:
       type: OPTIONS
       legs:
         - {{symbol: "{NAME}", side: SELL, ratio: {ratio}}}
@@ -307,7 +311,9 @@ class SpreadAdoptionTests(TestCase):
         from decimal import Decimal
         from tradeplans.strategy.resolver import ContractResolver
         from tests.test_contract_resolver import contract, NAME
-        source = PLAN.replace("shares: {type: EQUITY, symbol: SPY}", f"""shares:
+        source = PLAN.replace("SCHWAB:SPY", f"SCHWAB:{short}").replace(
+            "  positions:", f'    quote1: {{source: "SCHWAB:{long}", timeframe: quote}}\n  positions:'
+        ).replace("shares: {type: EQUITY, symbol: SPY}", f"""shares:
       type: OPTIONS
       legs:
         - {{symbol: "{short}", side: SELL}}
