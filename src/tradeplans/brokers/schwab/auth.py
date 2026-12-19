@@ -1,10 +1,9 @@
-"""Schwab OAuth authentication using macOS Keychain and an ephemeral callback server."""
+"""Schwab OAuth authentication using native credential storage and an ephemeral callback server."""
 from __future__ import annotations
 
 import base64
 import json
 import secrets
-import subprocess
 import threading
 import time
 import urllib.error
@@ -13,7 +12,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from tradeplans import conf
+from tradeplans import conf, credentials
 
 AUTHORIZE_URL = "https://api.schwabapi.com/v1/oauth/authorize"
 TOKEN_URL = "https://api.schwabapi.com/v1/oauth/token"
@@ -31,35 +30,25 @@ class AuthError(RuntimeError):
     pass
 
 
-def _keychain(service: str, *, value: str | None = None) -> str | None:
-    if value is None:
-        result = subprocess.run(
-            ["security", "find-generic-password", "-a", service, "-s", conf.KEYCHAIN_ACCOUNT, "-w"],
-            capture_output=True, text=True,
-        )
-        return result.stdout.rstrip("\n") if result.returncode == 0 else None
-    result = subprocess.run(
-        ["security", "add-generic-password", "-U", "-a", service, "-s", conf.KEYCHAIN_ACCOUNT, "-w", value],
-        capture_output=True, text=True,
-    )
-    if result.returncode:
-        raise AuthError(f"Unable to write Keychain service {service!r}: {result.stderr.strip()}")
-    return None
-
-
 def get_secret(name: str) -> str | None:
-    return _keychain(_KEYCHAIN_SERVICES[name])
+    try:
+        return credentials.read(_KEYCHAIN_SERVICES[name])
+    except credentials.CredentialError as exc:
+        raise AuthError(str(exc)) from exc
 
 
 def set_secret(name: str, value: str) -> None:
-    _keychain(_KEYCHAIN_SERVICES[name], value=value)
+    try:
+        credentials.write(_KEYCHAIN_SERVICES[name], value)
+    except credentials.CredentialError as exc:
+        raise AuthError(str(exc)) from exc
 
 
 def _credentials() -> tuple[str, str]:
     client_id = get_secret("client_id")
     client_secret = get_secret("client_secret")
     if not client_id or not client_secret:
-        raise AuthError("Missing Keychain credentials. Store the configured Keychain client_id and client_secret services first.")
+        raise AuthError("Run 'tradeplans auth set client_id' and 'tradeplans auth set client_secret' first.")
     return client_id, client_secret
 
 
@@ -116,7 +105,7 @@ def status() -> dict[str, object]:
 def refresh_access_token() -> str:
     refresh = get_secret("refresh_token")
     if not refresh:
-        raise AuthError("No refresh token in Keychain. Run 'auth login' interactively.")
+        raise AuthError("No stored refresh token. Run 'auth login' interactively.")
     payload = _token_request({"grant_type": "refresh_token", "refresh_token": refresh})
     _save_tokens(payload, prior_refresh=refresh)
     return payload["access_token"]

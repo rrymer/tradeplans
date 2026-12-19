@@ -1,12 +1,12 @@
 """Validated flat YAML configuration with non-secret application defaults.
 
 Only documented scalar settings from the selected config.yaml are supported.
-Credentials remain in macOS Keychain, not in YAML.
+Credentials remain in the native credential store, not in YAML.
 """
 
-from pathlib import Path
 import math
 import os
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -127,9 +127,10 @@ def _validate(name: str, value):
             raise ValueError(f"{name} must be an integer")
         if value <= 0 and name not in {"REGULAR_SESSION_START_MINUTE", "REGULAR_SESSION_END_MINUTE"}:
             raise ValueError(f"{name} must be positive")
-    elif isinstance(default, float):
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"{name} must be a finite positive number")
+    elif isinstance(default, float) and (
+        type(value) not in (int, float) or not math.isfinite(value) or value <= 0
+    ):
+        raise ValueError(f"{name} must be a finite positive number")
     if name in {"REGULAR_SESSION_START_MINUTE", "REGULAR_SESSION_END_MINUTE"} and not (0 <= value <= 1440):
         raise ValueError(f"{name} must be between 0 and 1440")
     if name == "DB_JOURNAL_MODE" and value not in {"WAL", "DELETE"}:
@@ -157,7 +158,7 @@ def load_overrides(path: Path | str | None = None) -> dict[str, object]:
     """Read optional YAML with PyYAML, validate a flat mapping of settings.
 
     Missing file preserves defaults. Only known scalar settings are permitted;
-    secrets themselves must remain in macOS Keychain.
+    secrets themselves must remain in the native credential store.
     """
     config_path = Path(path) if path is not None else CONFIG_PATH
     try:
@@ -173,7 +174,7 @@ def load_overrides(path: Path | str | None = None) -> dict[str, object]:
     if data is None:
         return {}
     if not isinstance(data, dict):
-        raise ValueError(f"{config_path}: expected a mapping of setting names to scalar values")
+        raise ValueError(f"{config_path}: expected a mapping of setting names to scalar values")  # noqa: TRY004 - invalid YAML value
 
     overrides: dict[str, object] = {}
     for name, value in data.items():

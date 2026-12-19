@@ -1,17 +1,15 @@
 """Gmail SMTP transport and credential resolution."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from email.message import EmailMessage
-from email.headerregistry import Address
-from email.utils import formatdate, make_msgid
 import os
 import smtplib
 import ssl
-import sys
+from dataclasses import dataclass, field
+from email.headerregistry import Address
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 
-from tradeplans import conf
-
+from tradeplans import conf, credentials
 
 from .provider import EmailDeliveryError, Message, Provider
 
@@ -64,20 +62,17 @@ class Gmail(Provider):
 
 
 def gmail_provider() -> Gmail:
-    """Resolve credentials without reading passwords from YAML.
-
-    Environment injection works cross-platform; macOS falls back to the
-    existing local Keychain naming convention.
-    """
+    """Prefer environment injection over the user credential store."""
     sender = _address(conf.GMAIL_SENDER)
     recipient = _address(conf.EMAIL_RECIPIENT or sender)
     password = os.environ.get(conf.GMAIL_PASSWORD_ENV)
-    if not password and sys.platform == "darwin":
-        from tradeplans.brokers.schwab.auth import _keychain
-
-        password = _keychain(conf.KEYCHAIN_SERVICE_GMAIL_APP_PASSWORD)
+    if not password:
+        try:
+            password = credentials.read(conf.KEYCHAIN_SERVICE_GMAIL_APP_PASSWORD)
+        except credentials.CredentialError as exc:
+            raise EmailDeliveryError(str(exc)) from exc
     if not password:
         raise EmailDeliveryError(
-            f"Set {conf.GMAIL_PASSWORD_ENV} or configure the Gmail app password in macOS Keychain"
+            f"Set {conf.GMAIL_PASSWORD_ENV} or run 'tradeplans auth set gmail_app_password'"
         )
     return Gmail(sender, recipient, password)
