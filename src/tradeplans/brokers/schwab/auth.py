@@ -102,7 +102,16 @@ def status() -> dict[str, object]:
     }
 
 
+# Coordinate the read/check/rotate sequence across live workers in this process.
+_token_lock = threading.RLock()
+
+
 def refresh_access_token() -> str:
+    with _token_lock:
+        return _refresh_token()
+
+
+def _refresh_token() -> str:
     refresh = get_secret("refresh_token")
     if not refresh:
         raise AuthError("No stored refresh token. Run 'auth login' interactively.")
@@ -112,6 +121,11 @@ def refresh_access_token() -> str:
 
 
 def get_access_token(*, allow_interactive: bool = False) -> str:
+    with _token_lock:
+        return _access_token(allow_interactive)
+
+
+def _access_token(allow_interactive: bool) -> str:
     token = get_secret("access_token")
     expires = get_secret("access_expires_at")
     try:

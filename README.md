@@ -734,6 +734,38 @@ The first command starts a fresh durable instance and evaluates one update. The 
 
 `ADOPT` claims a specified quantity of existing long equity shares or single-leg standard long equity option contracts. It does not buy, sell, cancel, or move securities at Schwab. `account.positions.<alias>.quantity` reports the matching account holding; `positions.<alias>.quantity` reports this instance's attributed quantity. Claims are persistent in SQLite. Do not manually trade the same instruments during management; aggregate holdings cannot establish individual lot attribution. There is no ownership-release or abandonment command yet. Test with mocks or an isolated database before adopting real holdings.
 
+### Concurrent live plans
+
+A single process can run multiple plans on the same Schwab account. **These commands
+authorize real broker orders for every named plan.** Use separate instruments. A
+second writer against the same database remains locked out.
+
+```bash
+uv run tradeplans strategy run alpha.yaml --also beta.yaml --submit --once
+uv run tradeplans strategy run alpha.yaml --resume ALPHA_ID --also-resume BETA_ID beta.yaml --submit
+```
+
+Repeat `--also PATH` for fresh instances or `--also-resume INSTANCE_ID PATH` for
+existing ones. Each plan has its own ID and journal. The group shares the polling
+interval. `--once` runs one update per plan and can still wait for order completion.
+Duplicate definitions, overlapping instruments and group-wide `--force` are rejected.
+Startup may commit an activation before a later preflight fails. Check
+`strategy run --list` before retrying. No worker updates until all plans are ready.
+
+The CLI waits in the foreground. A server can instead enter
+`tradeplans.execution.live.running_live` with a list of `LivePlan` objects and
+explicit `submit=True`. Keep the context open while serving requests. Startup
+performs synchronous preflight. The returned handle exposes per-instance futures,
+`request_stop()` and `wait()`. Status callbacks run on worker threads. Exiting the
+context requests a cooperative stop and joins workers before unlocking the database.
+
+Plan updates and order polling run independently. The group serializes final
+holdings checks, reservation, submission and broker ID linkage. In-process workers
+coordinate token refresh. Normal completion removes only that worker. A suspension
+or worker error stops the group conservatively. Ctrl+C requests group shutdown
+without canceling orders or liquidating positions. Review pending orders and
+incomplete rules before resuming. This is a fixed group, with no automatic restart.
+
 The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. A triggered trade action suspends rather than submitting. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
 
 ### Terminal dashboard

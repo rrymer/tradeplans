@@ -1,6 +1,6 @@
 """Durable, single-host execution journal and conservative ownership projection.
 
-One journal session owns an instance using a non-expiring OS file lock.
+One scheduler owns the database lock across all of its instance journals.
 No automatic recovery of uncertain submissions; explicit adoption only.
 """
 from __future__ import annotations
@@ -8,7 +8,6 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -90,19 +89,53 @@ class SQLiteJournal(ReservationJournal):
         self.path = database.default_db_path() if path is None else Path(path).expanduser().resolve()
         self._fd: int | None = None
         self._owner_pid: int | None = None
+        self._group_owner: SQLiteJournal | None = None
+
+    @classmethod
+    @contextmanager
+    def group(cls, identities, account_hash, *, path=None):
+        """Bind distinct instance journals to one exclusive scheduler lifetime."""
+        journals = [cls(instance, digest, account_hash, path=path)
+                    for instance, digest in identities]
+        if not journals or len({j.instance_id for j in journals}) != len(journals):
+            raise JournalError("Expected distinct live instances")
+        owner, *others = journals
+        if any(j.path != owner.path for j in others):
+            raise JournalError("All instances must use the same database")
+        with owner:
+            try:
+                for journal in others:
+                    journal._group_owner = owner
+                yield tuple(journals)
+            finally:
+                for journal in others:
+                    journal._group_owner = None
+
+    def _require_session(self):
+        owner = self._group_owner or self
+        if owner._fd is None or owner._owner_pid != os.getpid():
+            raise JournalError("Acquire the execution session in this process first")
 
     def __enter__(self):
-        if self._fd is not None:
+        if self._fd is not None or self._group_owner is not None:
             raise JournalError("Session already acquired")
         # Lock all strategy writers for this database, not merely one instance.
         # This also prevents concurrent strategy ownership decisions for an account.
         database.initialize(self.path)
         fd = os.open(str(self.path) + ".execution.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            raise JournalError("Cannot acquire exclusive database execution lock") from exc
         except BaseException:
             os.close(fd)
-            raise JournalError("Another execution session owns this database") from None
+            raise
         self._fd = fd
         self._owner_pid = os.getpid()
         return self
@@ -115,8 +148,7 @@ class SQLiteJournal(ReservationJournal):
 
     @contextmanager
     def _transaction(self):
-        if self._fd is None or self._owner_pid != os.getpid():
-            raise JournalError("Acquire the execution session in this process first")
+        self._require_session()
         with closing(database.connect(self.path)) as db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
@@ -414,8 +446,7 @@ class SQLiteJournal(ReservationJournal):
         runner continuation occur. Suspension and incomplete rule state remain.
         The execution lock covers both the read and the projection commit.
         """
-        if self._fd is None or self._owner_pid != os.getpid():
-            raise JournalError("Acquire the execution session in this process first")
+        self._require_session()
         account = getattr(transport, "_account_hash", None)
         if not isinstance(account, str) or hashlib.sha256(account.encode()).hexdigest() != self.account_key:
             raise JournalError("Reconciliation transport account differs from journal")
