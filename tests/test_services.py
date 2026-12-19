@@ -114,3 +114,94 @@ class ServiceTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(main(["strategy", "status"]), 0)
             self.assertEqual(main(["strategy", "remove", "exam"]), 1)
+
+    def test_live_resume_keeps_instance_and_requires_explicit_authorization(self):
+        from tradeplans.store.journal import SQLiteJournal
+        row = registry.prepare(self.register(), True, False)
+        instance = row["instance_id"]
+        registry.transition(row, "STOPPED")
+        with SQLiteJournal(instance, row["definition_hash"], "test") as journal:
+            journal.activate("enter", plan_id="example")
+        self.assertEqual(services.resume_strategy(instance).code, "INVALID_STATE")
+        self.assertEqual(services.resume_strategy(instance[:8], True).code, "NOT_FOUND")
+        self.start.assert_not_called()
+        # An intervening simulation must not erase the live binding.
+        simulation = registry.prepare(registry.current("example"), False, False)
+        registry.transition(simulation, "STOPPED")
+        stop = threading.Event()
+        thread = threading.Thread(target=worker.execute, args=(row["service_name"], stop))
+        self.pid.side_effect = lambda _: os.getpid() if thread.is_alive() else None
+        self.start.side_effect = lambda _: thread.start()
+        with patch.object(worker, "running_live") as live:
+            session = live.return_value.__enter__.return_value
+            session.update.return_value = False
+            try:
+                reply = services.resume_strategy(instance, True)
+                self.assertEqual(reply.code, "OK", reply)
+                self.assertEqual(reply.records[0]["instance_id"], instance)
+                self.assertEqual(live.call_args.kwargs["resume"], instance)
+                self.assertEqual(live.call_args.kwargs["expected_hash"], row["definition_hash"])
+                self.assertEqual(services.stop_strategy(instance).code, "OK")
+                session.record_shutdown.assert_called_once()
+            finally:
+                stop.set()
+                thread.join(5)
+
+    def test_unresolved_ownership_blocks_removal_and_fresh_start(self):
+        from tradeplans.store.journal import SQLiteJournal
+        row = registry.prepare(self.register(), True, False)
+        instance = row["instance_id"]
+        registry.transition(row, "STOPPED")
+        with SQLiteJournal(instance, row["definition_hash"], "test") as journal:
+            journal.activate("enter", plan_id="example")
+        with closing(database.connect()) as db, db:
+            db.execute("INSERT INTO strategy_owned_leg VALUES (?, 'shares', 'EQUITY', 'SPY', 1)", (instance,))
+        self.assertEqual(services.remove_strategy("example").code, "INVALID_STATE")
+        self.assertEqual(services.start_strategy("example", True).code, "INVALID_STATE")
+        self.remove.assert_not_called()
+        self.start.assert_not_called()
+
+    def test_pid_reuse_is_not_a_match(self):
+        self.pid.return_value = os.getpid()
+        self.assertFalse(native.verified(dict(service_name="example", pid=os.getpid(),
+                                              process_started_at="yesterday")))
+
+
+class ManagerTests(unittest.TestCase):
+    def test_native_service_configuration(self):
+        import plistlib
+        import sys
+
+        name = "tradeplans-" + "1" * 32
+        args = [sys.executable, "-I", "-m", "tradeplans.service_host", name, "payload"]
+        self.enterContext(patch.object(native, "command", return_value=args))
+        run = self.enterContext(patch.object(native, "_run"))
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        unit = Path(temp) / "test.service"
+        plist = Path(temp) / "test.plist"
+        with patch.object(sys, "platform", "linux"), patch.object(native, "_unit", return_value=unit):
+            native.install(name)
+            self.assertIn("Restart=no", unit.read_text())
+            self.assertNotIn("WantedBy", unit.read_text())
+            native.start(name)
+            run.assert_called_with("systemctl", "--user", "start", name + ".service")
+            native.remove(name)
+            self.assertFalse(unit.exists())
+        self.enterContext(patch.object(native, "_domain", return_value="gui/501"))
+        with patch.object(sys, "platform", "darwin"), patch.object(native, "_plist", return_value=plist):
+            native.install(name)
+            data = plistlib.loads(plist.read_bytes())
+            self.assertEqual(data["ProgramArguments"], args)
+            self.assertFalse(data["RunAtLoad"] or data["KeepAlive"])
+            native.start(name)
+            run.assert_called_with("launchctl", "kickstart", "gui/501/" + name)
+            native.remove(name)
+            self.assertFalse(plist.exists())
+        with patch.object(sys, "platform", "win32"):
+            native.install(name)
+            self.assertIn("demand", run.call_args.args)
+            self.assertIn("tradeplans.service_host", run.call_args.args[4])
+            native.start(name)
+            run.assert_called_with("sc.exe", "start", name)
+            native.remove(name)
+            run.assert_called_with("sc.exe", "delete", name)

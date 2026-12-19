@@ -57,8 +57,11 @@ def _result(row, code="OK", message=""):
 
 
 def _refresh(row):
-    if row and row["state"] in ACTIVE and row["pid"] and not native.verified(row):
-        return dict(row, state="INTERRUPTED")
+    if row and row["state"] in ACTIVE:
+        if row["pid"] and not native.verified(row):
+            return dict(row, state="INTERRUPTED")
+        if not row["pid"] and not native.pid(row["service_name"]):
+            return dict(row, state="INTERRUPTED")
     return row
 
 
@@ -130,6 +133,7 @@ def _launch(key, submit, resume=None):
         if sha256(Path(row["file_path"]).read_bytes()).hexdigest() != row["definition_hash"]:
             return _result(row, "INVALID_DEFINITION", "Installed YAML changed")
         row = registry.prepare(row, submit, resume is not None)
+        failure = "START_FAILED"
         try:
             native.start(row["service_name"])
             deadline = time.monotonic() + TIMEOUT
@@ -142,11 +146,13 @@ def _launch(key, submit, resume=None):
                         return _result(registry.current(key))
                 if row["state"] not in ACTIVE:
                     return _result(row, "START_FAILED")
+                if row["state"] == "STARTING" and not native.pid(row["service_name"]):
+                    break
                 time.sleep(.1)
             else:
                 raise TimeoutError
         except (TimeoutError, subprocess.TimeoutExpired):
-            return _result(registry.current(key), "TIMEOUT", "Startup not verified")
+            failure = "TIMEOUT"
         except (RuntimeError, subprocess.CalledProcessError):
             pass
         finally:
@@ -154,7 +160,7 @@ def _launch(key, submit, resume=None):
             last = registry.current(key)
             if last["state"] in {"STARTING", "BOOTING", "READY"}:
                 registry.transition(last, "FAILED", exit_detail="Startup not verified")
-        return _result(registry.current(key), "START_FAILED")
+        return _result(registry.current(key), failure, "Startup not verified")
 
 
 @_boundary
@@ -196,6 +202,11 @@ def remove_strategy(strategy_id):
         row = registry.current(strategy_id)
         if not row:
             return _result(None)
+        # An interrupted removal can be retried after the manager has already
+        # unregistered the service. Never use a stale PID to terminate anything.
+        if row["state"] in {"INSTALLING", "REMOVING"} and native.absent(row["service_name"]):
+            registry.transition(row, "REMOVED", current=0)
+            return _result(registry.rows("service_id=?", (row["service_id"],))[0])
         if native.pid(row["service_name"]) or registry.exposed(strategy_id):
             return _result(row, "INVALID_STATE", "Running or outstanding exposure")
         if not registry.transition(row, "REMOVING"):

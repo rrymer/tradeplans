@@ -149,6 +149,19 @@ def pid(name):
     return int(value) or None
 
 
+def absent(name):
+    """Confirm an interrupted registration/removal left no service behind."""
+    if sys.platform == "win32":
+        return _run("sc.exe", "query", name, check=False).returncode == 1060
+    if sys.platform == "darwin":
+        _run("launchctl", "print", _domain())
+        return (not _plist(name).exists() and
+                _run("launchctl", "print", _domain() + "/" + name, check=False).returncode == 113)
+    return (not _unit(name).exists() and
+            _run("systemctl", "--user", "show", "-p", "LoadState", "--value",
+                 name + ".service").stdout.strip() == "not-found")
+
+
 def remove(name):
     if sys.platform == "win32":
         _run("sc.exe", "delete", name)

@@ -126,6 +126,12 @@ def _validate_v5(db: sqlite3.Connection) -> None:
         "004_etfs.sql", "005_price_history.sql")))
 
 
+def _validate_v6(db: sqlite3.Connection) -> None:
+    _validate_schema(db, "\n".join(_migration_sql(name) for name in (
+        "001_initial.sql", "002_execution.sql", "003_watchlists.sql",
+        "004_etfs.sql", "005_price_history.sql", "006_option_history.sql")))
+
+
 def _validate_v7(db: sqlite3.Connection) -> None:
     _validate_schema(db, schema_sql())
 
@@ -234,9 +240,7 @@ def _apply_migrations(db: sqlite3.Connection) -> int:
             db.execute("PRAGMA user_version=6")
             version = 6
         if version == 6:
-            _validate_schema(db, "\n".join(_migration_sql(name) for name in (
-                "001_initial.sql", "002_execution.sql", "003_watchlists.sql",
-                "004_etfs.sql", "005_price_history.sql", "006_option_history.sql")))
+            _validate_v6(db)
             statement = ""
             for line in _migration_sql("007_strategy_service.sql").splitlines(keepends=True):
                 statement += line
