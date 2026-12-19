@@ -154,9 +154,9 @@ POSITION_POLL_SECONDS: 3.5
         self.assertEqual(auth._KEYCHAIN_SERVICES["client_id"], conf.KEYCHAIN_SERVICE_CLIENT_ID)
         self.assertEqual(auth._KEYCHAIN_SERVICES["refresh_token"], conf.KEYCHAIN_SERVICE_REFRESH_TOKEN)
         self.assertEqual(conf.KEYCHAIN_ACCOUNT, "schwabbot")
-        with patch.object(auth, "_keychain", return_value="pretend") as keychain:
+        with patch.object(auth.credentials, "read", return_value="pretend") as read:
             self.assertEqual(auth.get_secret("client_id"), "pretend")
-        keychain.assert_called_once_with(conf.KEYCHAIN_SERVICE_CLIENT_ID)
+        read.assert_called_once_with(conf.KEYCHAIN_SERVICE_CLIENT_ID)
 
     def test_fresh_python_process_reads_default_home_yaml(self):
         home = Path(self.tmp.name)
