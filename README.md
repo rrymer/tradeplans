@@ -2,7 +2,7 @@
 
 TradePlans is a Python library for defining, validating, monitoring and, ultimately, executing declarative trading strategies. Charles Schwab is the current broker integration. The command-line interface provides account monitoring, market data, analytics, alerts, explicit order submission and strategy previews.
 
-**Development status:** YAML loading, diagnostic execution, synthetic playback, durable journal/recovery primitives and explicit read-only broker adoption are implemented. Automated strategy order submission remains disabled. Live order authorization, complete account reconciliation and production order-factory wiring are still required.
+**Development status:** YAML loading, diagnostic execution, synthetic playback, durable journal/recovery primitives and explicit read-only broker adoption are implemented. Explicit `strategy run --submit` can send real orders. Use synthetic playback for offline testing.
 
 ## Create a strategy
 
@@ -766,7 +766,7 @@ or worker error stops the group conservatively. Ctrl+C requests group shutdown
 without canceling orders or liquidating positions. Review pending orders and
 incomplete rules before resuming. This is a fixed group, with no automatic restart.
 
-The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. A triggered trade action suspends rather than submitting. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
+The option loader in live mode requires exact Schwab chain metadata; missing or unsupported terms fail closed. Live mode does not support dashboard, synthetic data, or a separate JSONL journal. Treat every plan in a submitted group as authorized for live trading. See [execution architecture](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for operational limits.
 
 ### Terminal dashboard
 

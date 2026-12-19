@@ -217,6 +217,35 @@ class LiveGroupTests(unittest.TestCase):
         with SQLiteJournal("other", "digest", "account"):
             pass
 
+    def test_submission_gate_is_released_before_polling(self):
+        from tradeplans.execution.order import OrderStatus
+
+        gate, stop = Lock(), Event()
+        order = live._LiveOrder(
+            Mock(),
+            journal=Mock(durable=True),
+            context=Mock(),
+            transport=Mock(),
+            ownership=Mock(),
+            gate=gate,
+            service=Mock(),
+            stop=stop,
+        )
+        phases = []
+        order.reserve = lambda: phases.append(("reserve", gate.locked()))
+        order.submit = lambda: phases.append(("link", gate.locked()))
+        order.get_status = Mock(side_effect=[OrderStatus.WORKING, OrderStatus.FILLED])
+        order.record_status = lambda status: phases.append(
+            (status.value, gate.locked())
+        )
+        order.filled = Mock()
+        order.execute(wait=lambda delay: None, shutdown_requested=stop.is_set)
+        self.assertEqual(
+            phases,
+            [("reserve", True), ("link", True), ("WORKING", False), ("FILLED", False)],
+        )
+        order.filled.assert_called_once()
+
     def test_failed_submit_stops_queued_submission(self):
         stop = Event()
         gate = Lock()
