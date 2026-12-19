@@ -22,5 +22,11 @@ dependencies = [
 schwab = "tradeplans.cli.main:main"
 tradeplans = "tradeplans.cli.main:main"
 
+[project.optional-dependencies]
+mcp = [
+    "mcp>=2,<3",
+    "pydantic>=2,<3",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/tradeplans"]
