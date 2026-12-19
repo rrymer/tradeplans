@@ -259,6 +259,8 @@ class JournalTests(unittest.TestCase):
         plan = YamlDocumentLoader().load("""strategy:
   id: test
   name: test
+  streams:
+    quote0: {source: "SCHWAB:IBIT", timeframe: quote}
   positions:
     shares: {type: EQUITY, symbol: IBIT}
   entry: entry

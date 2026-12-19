@@ -14,6 +14,8 @@ PLAN = """
 strategy:
   id: journal_demo
   name: Journal demo
+  streams:
+    quote0: {source: "SCHWAB:SPY", timeframe: quote}
   positions:
     shares: {type: EQUITY, symbol: SPY}
   entry: start

@@ -12,6 +12,8 @@ PLAN = """strategy:
   id: diagnostic
   name: diagnostic
   version: 1
+  streams:
+    quote0: {source: "SCHWAB:SPY", timeframe: quote}
   positions:
     shares: {type: EQUITY, symbol: SPY}
   entry: enter
@@ -128,7 +130,7 @@ class StrategyRunTests(unittest.TestCase):
             expiration=datetime(2026, 12, 31, 21, tzinfo=timezone.utc),
             strike=Decimal("25"), right=Option.Right.PUT, multiplier=Decimal("100"),
             settlement_type=Option.Settlement.PHYSICAL, exercise_type=Option.Exercise.AMERICAN)
-        source = PLAN.replace("shares: {type: EQUITY, symbol: SPY}", """long_put:
+        source = PLAN.replace("SCHWAB:SPY", f"SCHWAB:{name}").replace("shares: {type: EQUITY, symbol: SPY}", """long_put:
       type: OPTIONS
       legs:
         - {side: BUY, underlying: IBIT, right: PUT, strike: 25, expiration: "2026-12-31", ratio: 1}""")
@@ -156,7 +158,7 @@ class StrategyRunTests(unittest.TestCase):
             expiration=datetime(2026, 12, 31, 21, tzinfo=timezone.utc),
             strike=Decimal("25"), right=Option.Right.PUT, multiplier=Decimal("100"),
             settlement_type=Option.Settlement.PHYSICAL, exercise_type=Option.Exercise.AMERICAN)
-        source = PLAN.replace("shares: {type: EQUITY, symbol: SPY}", """long_put:
+        source = PLAN.replace("SCHWAB:SPY", f"SCHWAB:{name}").replace("shares: {type: EQUITY, symbol: SPY}", """long_put:
       type: OPTIONS
       legs:
         - {side: BUY, underlying: IBIT, right: PUT, strike: 25, expiration: "2026-12-31", ratio: 1}""")

@@ -18,6 +18,9 @@ PLAN = """
 strategy:
   id: spread
   name: Named legs
+  streams:
+    quote0: {source: "SCHWAB:SPXW  261218P06000000", timeframe: quote}
+    quote1: {source: "SCHWAB:SPXW  261218P05950000", timeframe: quote}
   positions:
     spread:
       type: OPTIONS
@@ -56,6 +59,11 @@ class LegParameterTests(TestCase):
     def load(self, source=PLAN):
         metadata = {NAME: contract(), OTHER: contract(name=OTHER, strike=Decimal("5950"))}
         return YamlDocumentLoader(resolver=ContractResolver(metadata.get)).load(source)
+
+    def test_every_leg_needs_coverage_even_for_net_prices(self):
+        with self.assertRaisesRegex(ValueError, "long_put.*missing quote.*05950000"):
+            self.load(PLAN.replace("SCHWAB:" + OTHER, "SCHWAB:" + NAME))
+        self.load(PLAN.replace("SCHWAB:SPXW  ", "SCHWAB:SPXW "))
 
     def test_named_legs_and_immutable_parameters(self):
         plan = self.load()

@@ -13,6 +13,8 @@ PLAN = """
 strategy:
   id: recoverable
   name: Recoverable
+  streams:
+    quote0: {source: "SCHWAB:SPY", timeframe: quote}
   positions:
     shares: {type: EQUITY, symbol: SPY}
   entry: enter
