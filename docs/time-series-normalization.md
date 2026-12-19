@@ -133,3 +133,23 @@ volume before using the same zscore policies above. Missing sessions are
 skipped. Explicit missing or zero volumes invalidate their log and any
 reference window containing it. Negative volumes raise an error.
 The output retains the input index and order. No price data is required.
+
+### Candle breakout labels
+
+```python
+for labeler in (analytics.trend_higher_high, analytics.trend_lower_low):
+    labels = labeler(bars, window=12)
+    bars[labels.columns] = labels
+```
+
+Each candle compares with the preceding 12 bars of its own symbol.
+For a prior highest high of 110, a high of 112 and close of 110 give
+has_new_high=True and closed_new_high=False. A close above 110 confirms
+the breakout. The low flags use strict comparisons below the prior lowest
+low. An outside bar can break both levels. OHLC cannot establish which
+break occurred first. Close flags become available at candle completion.
+
+Use window=1 for consecutive candle comparisons. Windows span sessions.
+Order comes from bar_start, datetime, a DatetimeIndex or finally row order.
+The output preserves input order and index. Nullable booleans distinguish
+incomplete reference windows and missing measurements from False.
