@@ -1,4 +1,4 @@
-"""Local TradePlans strategy lifecycle over Streamable HTTP."""
+"""Local TradePlans account snapshots and strategy lifecycle over Streamable HTTP."""
 import argparse
 from typing import Annotated
 
@@ -20,6 +20,23 @@ _read = ToolAnnotations(read_only_hint=True)
 _write = ToolAnnotations(read_only_hint=False, destructive_hint=True,
                          idempotent_hint=False, open_world_hint=True)
 StrictFlag = Annotated[bool, Field(strict=True)]
+
+
+@server.tool(annotations=_read)
+def position_dashboard(symbol: str | None = None, technicals: StrictFlag = False) -> Result:
+    """Fetch one fresh, account-wide Schwab dashboard. Call again to refresh.
+
+    Show positions, daily and unrealized P&L, prices and funds. Optionally filter
+    positions by exact instrument symbol or request technicals. Funds always
+    cover the account. fetched_at is UTC retrieval time. Quotes may be delayed.
+    """
+    return services.position_dashboard(symbol, technicals=technicals)
+
+
+@server.tool(annotations=_read)
+def account_funds() -> Result:
+    """Fetch current Schwab cash and buying power without quote or history requests."""
+    return services.account_funds()
 
 
 @server.tool(annotations=_read)

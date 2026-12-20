@@ -428,6 +428,25 @@ The CLI exposes `init`, `auth`, `positions`, `monitor`, `analytics`, `options`, 
 
 ## Position dashboard
 
+The MCP tools below fetch a fresh account snapshot on every call. Ask for a
+refresh to fetch another snapshot. Use the local `tradeplans dashboard` command
+for a continuously updating terminal display.
+
+| MCP call | Result |
+| --- | --- |
+| `position_dashboard()` | Holdings, option structure codes, prices, quantities, market values, daily and unrealized P&L, and balances |
+| `position_dashboard(symbol="SPY", technicals=true)` | Exact instrument symbol, case insensitive, with five-minute RSI, session volume and ten-day average volume |
+| `account_funds()` | Cash, available funds and buying power without quote or history requests |
+
+Each result contains one snapshot in `records`. The UTC `fetched_at` timestamp
+marks account retrieval. Quotes are fetched separately and can be delayed.
+Filtering by option symbol keeps structure codes inferred from the full
+portfolio. Balances always cover the entire account. Missing values are
+`null`. The dashboard reports Schwab's daily P&L separately from estimated
+unrealized P&L based on signed market value and average cost.
+Neither tool returns account numbers, changes local position IDs or places orders.
+
+
 Use `positions list` for one snapshot, or `positions monitor` to print updates
 every 15 seconds (adjustable with `--interval`). Add `--in-place` to explicitly
 clear and redraw the same terminal area on each update. The default display omits

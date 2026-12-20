@@ -17,7 +17,7 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                 "list_strategies", "list_instances", "get_strategy", "get_instance",
                 "install_strategy", "start_strategy", "stop_strategy", "resume_strategy",
                 "remove_strategy", "service_status", "journal_status", "tail_journal",
-                "abandon_strategy", "reconcile_strategy"})
+                "abandon_strategy", "reconcile_strategy", "account_funds", "position_dashboard"})
             with patch.object(services, "install_strategy", return_value=services.Result("OK")) as install:
                 reply = await client.call_tool("install_strategy", {"strategy_yaml": "strategy: {}"})
                 self.assertEqual(reply.structured_content["code"], "OK")
@@ -173,3 +173,96 @@ class JournalToolTests(unittest.IsolatedAsyncioTestCase):
             self.account.return_value = "other-account"
             await self.invoke("abandon_strategy", "INVALID_STATE", **args)
             self.assertEqual(await self.invoke("tail_journal", **args), before)
+
+
+@unittest.skipUnless(find_spec("mcp"), "install the mcp extra to run MCP tests")
+class DashboardToolTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from tradeplans.monitoring import positions
+        self.stock = {"instrument": {"assetType": "EQUITY", "symbol": "SPY"},
+                      "longQuantity": 2, "shortQuantity": 0, "averagePrice": 480,
+                      "marketValue": 1000, "currentDayProfitLoss": -2.5}
+        self.account = {"securitiesAccount": {
+            "accountNumber": "private-number", "positions": [self.stock],
+            "currentBalances": {"cashBalance": 0, "buyingPower": 5000, "extra": "private-field"}}}
+        self.fetch = self.enterContext(patch.object(positions, "get_positions", return_value=[self.account]))
+        self.quotes = self.enterContext(patch("tradeplans.brokers.schwab.quotes.get_quotes",
+                                              return_value={"SPY": {"quote": {"lastPrice": 500}}}))
+        self.metrics = self.enterContext(patch.object(positions, "technicals_for_positions"))
+        self.enterContext(patch.object(positions.PositionStore, "reconcile", side_effect=AssertionError))
+
+    async def test_refresh_and_funds(self):
+        from datetime import datetime, timezone
+        from mcp import Client
+        from tradeplans.mcp.server import server
+        async with Client(server) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            for name in ("account_funds", "position_dashboard"):
+                self.assertTrue(tools[name].annotations.read_only_hint)
+            reply = await client.call_tool("position_dashboard", {})
+            self.assertNotIn("private-", str(reply))
+            snapshot, = reply.structured_content["records"]
+            self.assertEqual(datetime.fromisoformat(snapshot["fetched_at"]).tzinfo, timezone.utc)
+            self.assertEqual(snapshot["funds"]["cashBalance"], 0)
+            self.assertIsNone(snapshot["funds"]["optionBuyingPower"])
+            stock, = snapshot["positions"]
+            self.assertEqual(stock["price"], 500)
+            self.assertEqual(stock["day_pnl"], -2.5)
+            self.assertEqual(stock["unrealized_pnl"], 40)
+            self.assertNotIn("technicals", stock)
+            self.account["securitiesAccount"]["currentBalances"]["cashBalance"] = 300
+            funds = await client.call_tool("account_funds", {})
+            self.assertEqual(funds.structured_content["records"][0]["funds"]["cashBalance"], 300)
+            self.quotes.assert_called_once()
+            self.account["securitiesAccount"]["positions"] = []
+            empty = await client.call_tool("position_dashboard", {})
+            self.assertEqual(empty.structured_content["records"][0]["positions"], [])
+            self.assertEqual(self.fetch.call_count, 3)
+            self.metrics.assert_not_called()
+
+    async def test_option_filter_keeps_structure_and_underlying(self):
+        from mcp import Client
+        from tradeplans.mcp.server import server
+        put = "SPY   270115P00490000"
+        leg = {"instrument": {"symbol": put, "assetType": "OPTION"},
+               "longQuantity": 0, "shortQuantity": 1, "marketValue": -100, "averagePrice": 2}
+        hedge = {"instrument": {"symbol": "SPY   270115P00480000", "assetType": "OPTION"},
+                 "longQuantity": 1, "shortQuantity": 0}
+        self.account["securitiesAccount"]["positions"].extend([leg, hedge])
+        self.quotes.return_value = {put: {"quote": {"mark": 1, "lastPrice": 2, "underlyingPrice": 500}}}
+        self.metrics.return_value = {"OPTION:" + put: {"rsi_5m": 42}}
+        async with Client(server) as client:
+            reply = await client.call_tool("position_dashboard", {"symbol": put.lower(), "technicals": True})
+            record, = reply.structured_content["records"]
+            position, = record["positions"]
+            self.assertEqual(position["code"], "BV")
+            self.assertEqual(position["price"], 1)
+            self.assertEqual(position["underlying_price"], 500)
+            self.assertEqual(position["unrealized_pnl"], 100)
+            self.assertEqual(position["technicals"]["rsi_5m"], 42)
+            self.assertEqual(record["funds"]["buyingPower"], 5000)
+            self.metrics.assert_called_once_with([leg])
+            self.quotes.assert_called_once_with([put])
+
+    async def test_missing_quotes_and_sanitized_errors(self):
+        from mcp import Client
+        from tradeplans.brokers.schwab.api import SchwabAPIError
+        from tradeplans.mcp.server import server
+        async with Client(server) as client:
+            invalid = await client.call_tool("position_dashboard", {"symbol": " "})
+            self.assertEqual(invalid.structured_content["code"], "INVALID_ARGUMENT")
+            self.assertTrue((await client.call_tool("position_dashboard", {"technicals": "yes"})).is_error)
+            self.fetch.assert_not_called()
+            self.quotes.side_effect = SchwabAPIError("private-error")
+            reply = await client.call_tool("position_dashboard", {})
+            snapshot, = reply.structured_content["records"]
+            self.assertIn("warning", snapshot)
+            self.assertIsNone(snapshot["positions"][0]["price"])
+            self.assertNotIn("private-", str(reply))
+            self.fetch.return_value = [self.account, self.account]
+            result = await client.call_tool("position_dashboard", {})
+            self.assertEqual(result.structured_content["code"], "INVALID_STATE")
+            self.fetch.side_effect = SchwabAPIError("private-account")
+            failed = await client.call_tool("account_funds", {})
+            self.assertEqual(failed.structured_content["code"], "BROKER_ERROR")
+            self.assertNotIn("private-", str(failed))

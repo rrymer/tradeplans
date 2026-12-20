@@ -387,3 +387,36 @@ def abandon_strategy(instance_id, reason="Operator requested abandonment") -> Re
 @_boundary
 def reconcile_strategy(instance_id) -> Result:
     return _journal_action(instance_id)
+
+
+def _account_snapshot(fetch, **kwargs):
+    from tradeplans.brokers.schwab.api import SchwabAPIError
+    from tradeplans.brokers.schwab.auth import AuthError
+    from tradeplans.credentials import CredentialError
+
+    try:
+        return _result(fetch(**kwargs))
+    except (AuthError, CredentialError):
+        return Result("AUTH_ERROR", "Check Schwab authentication in the server environment")
+    except (SchwabAPIError, TimeoutError, OSError):
+        return Result("BROKER_ERROR", "Could not retrieve Schwab account or market data")
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return Result("INVALID_STATE", "Expected a valid snapshot from exactly one Schwab account")
+
+
+@_boundary
+def position_dashboard(symbol=None, *, technicals=False) -> Result:
+    from tradeplans.monitoring.positions import dashboard_snapshot
+
+    if symbol is not None and (not isinstance(symbol, str) or not symbol.strip()):
+        return Result("INVALID_ARGUMENT", "Provide a nonempty instrument symbol")
+    if type(technicals) is not bool:
+        return Result("INVALID_ARGUMENT", "technicals must be a boolean")
+    return _account_snapshot(dashboard_snapshot, symbol=symbol, technicals=technicals)
+
+
+@_boundary
+def account_funds() -> Result:
+    from tradeplans.monitoring.positions import funds_snapshot
+
+    return _account_snapshot(funds_snapshot)
