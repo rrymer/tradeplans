@@ -171,3 +171,27 @@ contributes zero. With the same range, a return to the opening low
 contributes ln(H/L) squared. Neither observation reveals the entire path.
 Standardize contributions directly to retain zero values. A rolling mean
 estimates per-bar variance and its square root gives unannualized volatility.
+
+### Selecting the volume baseline
+
+Pass one frequency per call. The period registry controls grouping only.
+It does not aggregate candles or infer frequency from irregular timestamps.
+
+| period | Reference group within each symbol |
+| --- | --- |
+| intraday (default) | Same exchange-local clock time |
+| daily | Same exchange-local weekday |
+| weekly, monthly, quarterly, yearly, none | All observations in chronological order |
+
+```python
+daily_scores = analytics.normalize_volume(daily, window=12, period="daily")
+weekly_scores = analytics.normalize_volume(weekly, window=12, period="weekly")
+```
+
+A Monday uses the preceding 12 observed Mondays. A holiday consumes no
+slot. Weekly windows count 12 weekly bars even when holidays shift dates.
+Use period="none" to disable seasonal grouping at any frequency.
+Intraday timestamps must be timezone-aware. For daily data, use naive
+session dates or aware instants falling on the intended exchange date.
+If UTC midnight encodes a date label, strip the timezone without conversion
+before calling to avoid moving the label to the previous New York day.

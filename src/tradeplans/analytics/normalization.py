@@ -169,25 +169,62 @@ def zscore(values: pd.Series, window: int, *, warmup: str = "nan",
     return scores
 
 
-def normalize_volume(bars: pd.DataFrame, window: int, *, center: bool = False,
-                     warmup: str = "nan", timezone: str = "America/New_York") -> pd.DataFrame:
-    """Log-transform volume and score each symbol and exchange-local clock slot.
+def _clock_slot(times):
+    return times - times.dt.normalize()
 
-    Supply one bar frequency with timezone-aware bar_start timestamps and
-    numeric volume. Without a symbol column all rows represent one instrument.
-    Absent sessions consume no slot. Explicit zero or missing volumes consume
-    a slot but have undefined logs. Return vol_log and vol_z in input order.
+
+def _weekday(times):
+    return times.dt.day_of_week
+
+
+def _unseasonal(times):
+    return None
+
+
+_VOLUME_GROUPS = {
+    "intraday": _clock_slot,
+    "daily": _weekday,
+    "weekly": _unseasonal,
+    "monthly": _unseasonal,
+    "quarterly": _unseasonal,
+    "yearly": _unseasonal,
+    "none": _unseasonal,
+}
+
+
+def normalize_volume(bars: pd.DataFrame, window: int, *, center: bool = False,
+                     warmup: str = "nan", period: str = "intraday",
+                     timezone: str = "America/New_York") -> pd.DataFrame:
+    """Score log volume by symbol and period-specific comparison group.
+
+    Intraday bars require aware timestamps. Daily bars group by weekday.
+    Weekly or longer bars and period="none" use all bars of each symbol.
+    Naive daily timestamps are session dates. Aware daily timestamps
+    represent instants converted to exchange time. Supply one frequency.
+    Zero and missing volumes occupy a window slot with undefined log.
     """
+    if period not in _VOLUME_GROUPS:
+        raise ValueError(f"period must be one of {tuple(_VOLUME_GROUPS)}")
     times = bars["bar_start"]
-    if not isinstance(times.dtype, pd.DatetimeTZDtype) or times.isna().any():
-        raise ValueError("bar_start must contain timezone-aware timestamps")
+    if not pd.api.types.is_datetime64_any_dtype(times):
+        if pd.api.types.is_numeric_dtype(times):
+            raise ValueError("convert numeric bar_start values to timestamps first")
+        times = pd.to_datetime(times)
+    if times.isna().any():
+        raise ValueError("missing bar_start")
+    if period in ("intraday", "daily"):
+        if times.dt.tz is not None:
+            times = times.dt.tz_convert(timezone).dt.tz_localize(None)
+        elif period == "intraday":
+            raise ValueError("intraday bar_start must be timezone-aware")
+        if period == "daily":
+            times = times.dt.normalize()
     volume = _numeric(bars["volume"])
     if (volume < 0).any():
         raise ValueError("negative volume")
-    local = times.dt.tz_convert(timezone).dt.tz_localize(None)
     work = pd.DataFrame({
         "symbol": bars["symbol"] if "symbol" in bars else "",
-        "local": local,
+        "local": times,
         "vol_log": np.log(volume.where(volume > 0)),
     }).reset_index(drop=True)
     if work["symbol"].isna().any() or work.duplicated(["symbol", "local"]).any():
@@ -195,11 +232,12 @@ def normalize_volume(bars: pd.DataFrame, window: int, *, center: bool = False,
     work = work.sort_values("local", ignore_index=False)
     order = work.index
     work = work.reset_index(drop=True)
-    slots = work["local"] - work["local"].dt.normalize()
+    slots = _VOLUME_GROUPS[period](work["local"])
+    groups = "symbol" if slots is None else ["symbol", slots]
     if work.empty:
         work["vol_z"] = zscore(work["vol_log"], window, center=center, warmup=warmup)
     else:
-        work["vol_z"] = work.groupby(["symbol", slots], sort=False)["vol_log"].transform(
+        work["vol_z"] = work.groupby(groups, sort=False)["vol_log"].transform(
             zscore, window=window, center=center, warmup=warmup
         )
     return work[["vol_log", "vol_z"]].set_axis(order).sort_index().set_axis(bars.index)

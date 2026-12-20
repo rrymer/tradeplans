@@ -240,3 +240,31 @@ class RogersSatchellTests(unittest.TestCase):
                     bar.assign(open=7), bar.drop(columns="low")):
             with self.assertRaises(ValueError):
                 rogers_satchell(bad)
+
+
+class PeriodVolumeTests(unittest.TestCase):
+    def test_daily_dates_and_instants(self):
+        from tradeplans.analytics import normalize_volume
+
+        days = pd.to_datetime(["2026-03-02", "2026-03-03", "2026-03-09",
+                               "2026-03-10", "2026-03-16", "2026-03-17"])
+        instants = (days + pd.Timedelta(hours=21)).tz_localize("America/New_York")
+        for times in (days.date, instants.tz_convert("UTC")):
+            bars = pd.DataFrame(dict(bar_start=times, volume=np.exp([1, 7, 2, 6, 3, 5])))
+            z = normalize_volume(bars, 2, period="daily").vol_z
+            self.assertTrue(z.iloc[:4].isna().all())
+            np.testing.assert_allclose(z.iloc[4:], np.array([3, -3])/math.sqrt(2))
+
+    def test_long_periods_use_every_observation_per_symbol(self):
+        from tradeplans.analytics import normalize_volume
+
+        dates = pd.to_datetime(["2026-01-02", "2026-01-08", "2026-01-16"])
+        bars = pd.DataFrame(dict(symbol=["A", "B"]*3, bar_start=dates.repeat(2),
+                                 volume=np.exp([1, 8, 2, 7, 3, 6]))).iloc[::-1]
+        for period in ("weekly", "monthly", "quarterly", "yearly", "none"):
+            out = normalize_volume(bars, 2, period=period)
+            np.testing.assert_allclose(out.vol_z.iloc[:2], np.array([-3, 3])/math.sqrt(2))
+            self.assertTrue(out.vol_z.iloc[2:].isna().all())
+            self.assertTrue(out.index.equals(bars.index))
+        with self.assertRaises(ValueError):
+            normalize_volume(bars, 2, period="typo")
