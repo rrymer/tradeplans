@@ -179,13 +179,74 @@ unresolved orders before resuming. Outstanding ownership or unresolved orders
 block removal and fresh trading starts. The manager never automatically restarts a plan.
 
 ```sh
-uv run --locked --extra mcp python -m tradeplans.mcp.server --port 8000
+uv run --locked --extra mcp tradeplans-deploy mcp serve --port 8000
 ```
 
 Connect a trusted client to `http://127.0.0.1:8000/mcp` over Streamable HTTP.
 This listener has no authentication. Keep it private. Only enable `--allow-live`
 when every local caller is trusted to trade. Each live start or resume also
 requires the literal boolean `submit=true`. No tool accepts an environment override.
+
+#### Windows deployment runner service
+
+The separate `tradeplans-deploy` command manages MCP, the OpenAI tunnel, and the GitHub Actions runner through the `mcp`, `tunnel`, and `runner` subcommands.
+See [Windows runner service setup](docs/deploy-runner.md). See also [OpenAI tunnel service setup](docs/deploy-tunnel.md). It does not deploy
+TradePlans or migrate the database.
+
+#### Windows MCP service
+
+Instead of leaving a foreground MCP process running, provision a dedicated
+Windows service for the selected TradePlans database. Use the **same
+non-admin operator account that already controls the strategy worker slots**
+and has access to the configured native credential store. The account needs
+**Log on as a service**, access to the installed Python environment, config,
+database, and strategy files. Keep the same TradePlans environment variables in
+the elevated provisioning shell and subsequent operator shells.
+
+Install TradePlans with the MCP extra first (`uv sync --locked --extra mcp`).
+Stop the foreground server before starting the service to avoid a port conflict.
+In an elevated PowerShell, provision the service:
+
+```powershell
+$operator = "$env:COMPUTERNAME\TradePlansOperator"
+tradeplans-deploy mcp provision --account $operator --port 8000
+```
+
+Enter the Windows account password at the hidden prompt. The service is
+registered stopped, configured to start automatically at Windows boot, and
+runs as the specified account, not LocalSystem. Add `--manual-start` to
+disable boot startup; add `--allow-live` only to enable explicitly authorized
+live strategy starts and resumes. The default disables those live actions.
+The HTTP listener is always unauthenticated **loopback only**
+(`http://127.0.0.1:8000/mcp` by default); do not expose it directly.
+The configured account receives only query-status, start and stop rights
+to the MCP service; `--operator` can instead grant those rights to a separate
+Windows service manager user.
+
+From a normal PowerShell as that operator, using the same selected environment:
+
+```powershell
+tradeplans-deploy mcp start
+tradeplans-deploy mcp status
+tradeplans-deploy mcp restart
+tradeplans-deploy mcp stop
+```
+
+Status reports Windows SCM state, PID, and exit codes (not brokerage health).
+RUNNING is reported after HTTP startup; check port conflicts and Windows
+service errors if startup fails. A successful stop drains the HTTP server
+without terminating strategy workers, cancelling brokerage orders or closing
+positions. Avoid stopping MCP while a request is in flight. The SCM operation
+waits for the requested lifecycle state or reports failure/timeout.
+
+Stop/deprovision the dependent tunnel before stopping/removing MCP.
+In an elevated shell, remove only the stopped MCP service with
+`tradeplans-deploy mcp deprovision`. This does not remove the configuration, database,
+journal, strategies, or worker service slots. Provisioning pins the interpreter,
+package directory, selected environment, port and live setting. To change those
+settings or relocate the package installation, stop and deprovision from the
+original installation, then provision again. The service does not perform
+automatic software updates or database migrations.
 
 Read with `list_strategies`, `get_strategy`, `list_instances`, and `get_instance`.
 Use `install_strategy(strategy_yaml)`, `start_strategy(strategy_id, submit=true)`,

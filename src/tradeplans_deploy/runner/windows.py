@@ -1,0 +1,25 @@
+"""Manage the locally configured GitHub Actions runner service, not deployments."""
+
+from tradeplans import windows_service
+from tradeplans_deploy.runner import config
+
+pywintypes = windows_service.pywintypes
+
+
+def manage(action, *, account=None, operator=None, manual_start=False):
+    if action == "provision":
+        path = config.runner_directory()
+        return windows_service.provision(
+            config.SERVICE_NAME, "TradePlans GitHub Actions Runner",
+            lambda owner: config.image(config.encode(owner, path)),
+            account=account, operator=operator, manual_start=manual_start, restricted=True,
+        )
+
+    def verify(definition):
+        payload = definition[3].rsplit(" ", 1)[-1]
+        owner, _ = config.decode(payload)
+        windows_service.verify_owner(definition, owner)
+        if definition[3] != config.image(payload):
+            raise ValueError("Unexpected runner service command; inspect manually using the original installation")
+
+    return windows_service.manage(config.SERVICE_NAME, action, verify)

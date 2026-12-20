@@ -8,7 +8,7 @@ from unittest.mock import patch
 class MCPServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery_and_install(self):
         from mcp import Client
-        from tradeplans.mcp.server import server
+        from tradeplans_deploy.mcp.server import server
         from tradeplans import services
 
         async with Client(server) as client:
@@ -25,7 +25,7 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_live_gate_and_required_id(self):
         from mcp import Client
-        from tradeplans.mcp.server import server
+        from tradeplans_deploy.mcp.server import server
         from tradeplans import services
 
         async with Client(server) as client:
@@ -34,7 +34,7 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                     request = {key: "abc", "submit": True}
                     reply = await client.call_tool(tool, request)
                     self.assertEqual(reply.structured_content["code"], "PERMISSION_DENIED")
-                    with patch("tradeplans.mcp.server._allow_live", True):
+                    with patch("tradeplans_deploy.mcp.server._allow_live", True):
                         for args in ({"submit": True}, {key: "abc"}, dict(request, submit="true"),
                                      dict(request, submit=1), dict(request, passive=True)):
                             self.assertTrue((await client.call_tool(tool, args)).is_error, args)
@@ -52,7 +52,7 @@ class JournalToolTests(unittest.IsolatedAsyncioTestCase):
         from tempfile import TemporaryDirectory
         from mcp import Client
         from tradeplans import conf
-        from tradeplans.mcp.server import server
+        from tradeplans_deploy.mcp.server import server
         from tradeplans.store.journal import SQLiteJournal
 
         directory = self.enterContext(TemporaryDirectory())
@@ -176,7 +176,7 @@ class DashboardToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_and_funds(self):
         from datetime import datetime, timezone
         from mcp import Client
-        from tradeplans.mcp.server import server
+        from tradeplans_deploy.mcp.server import server
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
             for name in ("account_funds", "position_dashboard"):
@@ -204,7 +204,7 @@ class DashboardToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_option_filter_keeps_structure_and_underlying(self):
         from mcp import Client
-        from tradeplans.mcp.server import server
+        from tradeplans_deploy.mcp.server import server
         put = "SPY   270115P00490000"
         leg = {"instrument": {"symbol": put, "assetType": "OPTION"},
                "longQuantity": 0, "shortQuantity": 1, "marketValue": -100, "averagePrice": 2}
@@ -229,7 +229,7 @@ class DashboardToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_quotes_and_sanitized_errors(self):
         from mcp import Client
         from tradeplans.brokers.schwab.api import SchwabAPIError
-        from tradeplans.mcp.server import server
+        from tradeplans_deploy.mcp.server import server
         async with Client(server) as client:
             invalid = await client.call_tool("position_dashboard", {"symbol": " "})
             self.assertEqual(invalid.structured_content["code"], "INVALID_ARGUMENT")
