@@ -64,7 +64,11 @@ def _windows(name, run, stop):
 
 
 def main():
-    name, payload = sys.argv[1:]
+    operator_sid = None
+    if sys.platform == "win32" and len(sys.argv) == 4:
+        name, payload, operator_sid = sys.argv[1:]
+    else:
+        name, payload = sys.argv[1:]
     owner, settings = json.loads(base64.urlsafe_b64decode(payload))
     os.environ.pop("TRADEPLANS_ENV_DIR", None)
     os.environ.update(settings)
@@ -75,7 +79,7 @@ def main():
         from tradeplans.services.worker import execute
         if native.identity() != owner:
             raise PermissionError("Service account differs from provisioned identity")
-        execute(name, stop)
+        execute(name, stop, operator_sid=operator_sid)
 
     if sys.platform == "win32":
         _windows(name, run, stop)

@@ -42,12 +42,20 @@ def _session(row, stopping):
             yield update
 
 
-def execute(name, stop):
+def execute(name, stop, *, operator_sid=None):
     rows = registry.rows("current=1 AND service_name=? AND state='STARTING'", (name,))
     if len(rows) != 1:
         return
     row = rows[0]
     pid = os.getpid()
+    if operator_sid is not None:
+        try:
+            from .windows import grant_process_query
+            grant_process_query(operator_sid)
+        except Exception as exc:
+            detail = f"Worker process query grant failed for PID {pid}: {native.error_label(exc)}"
+            registry.transition(row, "FAILED", pid=pid, exit_detail=detail)
+            raise
     try:
         started = native.process_start(pid)
     except Exception as exc:

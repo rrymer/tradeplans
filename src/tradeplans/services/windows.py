@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pywintypes
+import win32api
 import win32con as con
 import win32security as security
 import win32service as scm
@@ -63,6 +64,43 @@ def _grant(service, sid):
         scm.SetServiceObjectSecurity(service, flag, descriptor)
 
 
+def grant_process_query(operator_sid):
+    """Only the SCM worker calls this, and only on its own process."""
+    sid = security.ConvertStringSidToSid(operator_sid)
+    if security.LookupAccountSid(None, sid)[2] != security.SidTypeUser:
+        raise ValueError("Expected an individual operator account")
+    process = win32api.GetCurrentProcess()
+    kind = security.SE_KERNEL_OBJECT
+    flag = security.DACL_SECURITY_INFORMATION
+    acl = security.GetSecurityInfo(process, kind, flag).GetSecurityDescriptorDacl()
+    if acl is None:
+        raise ValueError("Refusing to modify a process without a DACL")
+    query = 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
+    for index in range(acl.GetAceCount()):
+        ace = acl.GetAce(index)
+        if (ace[0][0] == security.ACCESS_ALLOWED_ACE_TYPE and ace[0][1] == 0
+                and ace[2] == sid and ace[1] & query):
+            return
+    acl.AddAccessAllowedAce(security.ACL_REVISION_DS, query, sid)
+    security.SetSecurityInfo(process, kind, flag, None, None, acl, None)
+
+
+def _configured_operator(image, base):
+    """Accept the exact legacy command or that command with one user SID."""
+    if image == base:
+        return None
+    if image.startswith(base + " "):
+        value = image[len(base) + 1:]
+        try:
+            sid = security.ConvertStringSidToSid(value)
+        except (ValueError, pywintypes.error):
+            pass
+        else:
+            if security.ConvertSidToStringSid(sid) == value:
+                return value
+    raise ValueError("Unexpected service command; inspect manually")
+
+
 def _image(name, sid):
     # A Windows venv python.exe may spawn a redirector child. SCM must own
     # the actual worker PID. Use the base interpreter with the pinned venv.
@@ -89,9 +127,13 @@ def administer(action, count, account, operator):
         for name in names:
             if not pool.owns(name):
                 raise ValueError("Invalid slot")
-            image = _image(name, worker)
+            base = _image(name, worker)
+            operator_sid = security.ConvertSidToStringSid(caller)
+            image = base + " " + operator_sid
             rights = scm.SERVICE_QUERY_STATUS | scm.SERVICE_QUERY_CONFIG
             rights |= con.DELETE if action == "deprovision" else con.READ_CONTROL | con.WRITE_DAC
+            if action == "repair":
+                rights |= scm.SERVICE_CHANGE_CONFIG
             try:
                 service = scm.OpenService(manager, name, rights)
             except pywintypes.error as exc:
@@ -117,13 +159,20 @@ def administer(action, count, account, operator):
                     raise ValueError(f"{name} already exists")
             with _handle(service):
                 config = scm.QueryServiceConfig(service)
-                if (config[3] != image or config[1] != scm.SERVICE_DEMAND_START
+                if (config[0] != scm.SERVICE_WIN32_OWN_PROCESS or config[1] != scm.SERVICE_DEMAND_START
                         or security.LookupAccountName(None, config[7].removeprefix(".\\"))[0] != worker):
                     raise ValueError(f"{name}: service definition or account differs; inspect manually")
                 if scm.QueryServiceStatus(service)[1] != scm.SERVICE_STOPPED:
                     raise ValueError(f"{name} is not stopped")
+                configured = _configured_operator(config[3], base)
                 if action == "deprovision":
                     scm.DeleteService(service)
-                else:
+                elif configured != operator_sid:
+                    if action != "repair" or configured is not None:
+                        raise ValueError(f"{name}: unexpected operator; inspect manually")
+                    unchanged = scm.SERVICE_NO_CHANGE
+                    scm.ChangeServiceConfig(service, unchanged, unchanged, unchanged,
+                                            image, None, 0, None, None, None, None)
+                if action != "deprovision":
                     _grant(service, caller)
             print(action, name)

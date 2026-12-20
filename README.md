@@ -118,6 +118,12 @@ tradeplans services provision --count 3 --account $worker --operator $operator
 The operator receives per-slot query status, start and stop rights. Existing
 permissions are preserved. Operators must also be able to enumerate services.
 No SCM creation, deletion or service configuration permission is granted.
+Provisioning pins the operator's Windows SID in each service command.
+Before reporting readiness, each worker grants that user
+`PROCESS_QUERY_LIMITED_INFORMATION` on its own process so the controller
+can verify creation time. This grant expires with the process. It adds no
+memory access, termination or debugging rights. Existing permissions remain
+in effect. A failed grant blocks startup and is recorded in `exit_detail`.
 Use a normal PowerShell window for all strategy operations and MCP.
 
 ```powershell
@@ -137,6 +143,13 @@ Use the following commands only for maintenance in an elevated shell.
 tradeplans services repair --account $worker --operator $operator
 tradeplans services deprovision --count 1 --account $worker
 ```
+
+For slots created before the operator SID was recorded, update the installed
+package and run the **repair** command once with the original worker and
+operator accounts. Use the original environment and Python installation.
+Repair appends the operator SID only to an exact match for the old service
+command. Existing strategy assignments and credentials remain intact.
+Repeat repair after any busy slots have stopped. Restart MCP as the operator.
 
 Provision adds the requested count. Deprovision selects the highest-numbered
 stopped, unassigned slots. Repair restores missing assigned services and adds
