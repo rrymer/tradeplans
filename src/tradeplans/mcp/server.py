@@ -19,7 +19,7 @@ _allow_live = False
 _read = ToolAnnotations(read_only_hint=True)
 _write = ToolAnnotations(read_only_hint=False, destructive_hint=True,
                          idempotent_hint=False, open_world_hint=True)
-Submit = Annotated[bool, Field(strict=True)]
+StrictFlag = Annotated[bool, Field(strict=True)]
 
 
 @server.tool(annotations=_read)
@@ -59,15 +59,21 @@ def install_strategy(strategy_yaml: str) -> Result:
 
 
 @server.tool(annotations=_write)
-def start_strategy(strategy_id: str, submit: Submit = False) -> Result:
-    """Start a new simulation by user-supplied exact ID. Explicit submit=true permits real orders."""
+def start_strategy(strategy_id: str, submit: StrictFlag = False, passive: StrictFlag = False) -> Result:
+    """Start by exact user-supplied ID. Default simulation uses synthetic fills.
+
+    passive=true monitors live quotes and account holdings without taking actions.
+    submit=true permits real orders. These flags are mutually exclusive.
+    """
+    if passive and submit:
+        return Result("INVALID_STATE", "Passive monitoring cannot submit orders")
     if submit and not _allow_live:
         return Result("PERMISSION_DENIED", "Live execution disabled")
-    return services.start_strategy(strategy_id, submit)
+    return services.start_strategy(strategy_id, submit, passive=passive)
 
 
 @server.tool(annotations=_write)
-def resume_strategy(instance_id: str, submit: Submit = False) -> Result:
+def resume_strategy(instance_id: str, submit: StrictFlag = False) -> Result:
     """Resume a live journal by user-supplied exact ID. Requires explicit submit=true."""
     if submit and not _allow_live:
         return Result("PERMISSION_DENIED", "Live execution disabled")

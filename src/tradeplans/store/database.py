@@ -11,7 +11,7 @@ import tempfile
 
 from tradeplans import conf
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 class DatabaseError(RuntimeError):
@@ -133,6 +133,13 @@ def _validate_v6(db: sqlite3.Connection) -> None:
 
 
 def _validate_v7(db: sqlite3.Connection) -> None:
+    _validate_schema(db, "\n".join(_migration_sql(name) for name in (
+        "001_initial.sql", "002_execution.sql", "003_watchlists.sql",
+        "004_etfs.sql", "005_price_history.sql", "006_option_history.sql",
+        "007_strategy_service.sql")))
+
+
+def _validate_v8(db: sqlite3.Connection) -> None:
     _validate_schema(db, schema_sql())
 
 
@@ -250,7 +257,19 @@ def _apply_migrations(db: sqlite3.Connection) -> int:
             if statement.strip():
                 raise DatabaseError("Incomplete migration SQL")
             db.execute("PRAGMA user_version=7")
-        _validate_v7(db)
+            version = 7
+        if version == 7:
+            _validate_v7(db)
+            statement = ""
+            for line in _migration_sql("008_passive_monitor.sql").splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise DatabaseError("Incomplete migration SQL")
+            db.execute("PRAGMA user_version=8")
+        _validate_v8(db)
         db.commit()
         return _version(db)
     except BaseException:
@@ -278,7 +297,7 @@ def initialize(path: str | Path | None = None) -> int:
             version = _check_version(db)
             if version != SCHEMA_VERSION:
                 raise DatabaseError("Database needs migration; run tradeplans db migrate")
-            _validate_v7(db)
+            _validate_v8(db)
             _configure_journal_mode(db)
             return version
     _guard_missing(target)

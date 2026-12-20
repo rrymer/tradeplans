@@ -60,7 +60,7 @@ This is a preview, not an order submission. See [TradePlan loading and semantics
 ## Managed strategies and local MCP
 
 Back up an existing database with `tradeplans db backup`, then run
-`tradeplans db migrate` for schema 7. Select the environment before starting
+`tradeplans db migrate` for schema 8. Select the environment before starting
 the server or installing a service. Use distinct database paths, credential
 profiles and ports for separate environments.
 
@@ -166,9 +166,30 @@ dedicated service administratively after confirming its exact identity, then
 remove the inactive registration and reinstall from the preserved YAML.
 Old registrations cannot start on the new pool. A prior failed MCP installation
 can retry identical bytes at the same path if the registry records INSTALL_FAILED.
-Other existing files still block MCP writes. The v7 database needs no new migration.
+Other existing files still block MCP writes.
 
 ### Execution and MCP
+
+For passive monitoring, use the installed strategy's exact ID.
+
+```powershell
+tradeplans strategy start example --passive
+tradeplans strategy status example
+```
+
+MCP accepts `start_strategy(strategy_id="example", passive=true)` without
+`--allow-live`. Passive workers use authenticated Schwab reads and evaluate the
+entry step every five seconds, like `monitor plan`. Position conditions reflect
+account holdings. A matching rule reports its proposed actions and destination.
+It never advances the step, executes actions, submits or cancels orders, simulates
+fills, or changes ownership. The same read-only preview limitations apply, including
+equity-only support for `positions.*` quantity and flatness checks.
+
+Inspect `last_observation` through status, `get_strategy` or `get_instance`.
+It is null until the first successful poll. The latest observation includes a UTC
+timestamp, step, trigger flag, action and possible next step. It remains available
+after stopping. Stop by full instance ID and start a new monitor to run again.
+Passive and submit are mutually exclusive. A passive instance cannot become live.
 
 Starts simulate by default using real market data and synthetic fills.
 Simulation state is in memory. Start a new simulation after stopping one.
@@ -176,7 +197,7 @@ Only `strategy start <strategy-id> --submit` allows live orders on a fresh run.
 Use `strategy resume <full-instance-id> --submit` for a resumable live journal.
 A cooperative stop leaves broker orders and positions intact. Reconcile
 unresolved orders before resuming. Outstanding ownership or unresolved orders
-block removal and fresh starts. The manager never automatically restarts a plan.
+block removal and fresh simulation or trading starts. A stopped strategy can still be monitored passively. The manager never automatically restarts a plan.
 
 ```sh
 uv run --locked --extra mcp python -m tradeplans.mcp.server --port 8000

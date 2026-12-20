@@ -127,13 +127,15 @@ def install_strategy(*, strategy_yaml=None, file_path=None):
         return _result(registry.current(key))
 
 
-def _launch(key, submit, resume=None):
+def _launch(key, submit, resume=None, *, passive=False):
     with _lock(key):
         row = registry.current(key)
         if not row:
             return _result(None)
         if type(submit) is not bool:
             return _result(row, "INVALID_STATE", "submit must be a boolean")
+        if type(passive) is not bool or (passive and (submit or resume is not None)):
+            return _result(row, "INVALID_STATE", "Passive monitoring requires a new instance without submit")
         if pool.enabled():
             name = row["service_name"]
             states = pool.inventory()
@@ -159,11 +161,11 @@ def _launch(key, submit, resume=None):
             journal = next((i for i in instances.list_instances() if i.instance_id == resume), None)
             if not journal or journal.status != "Unfinished" or journal.definition_hash != row["definition_hash"]:
                 return _result(row, "INVALID_STATE", "Check journal and reconcile before resuming")
-        elif registry.exposed(key):
+        elif not passive and registry.exposed(key):
             return _result(row, "INVALID_STATE", "Outstanding ownership or unresolved order")
         if sha256(Path(row["file_path"]).read_bytes()).hexdigest() != row["definition_hash"]:
             return _result(row, "INVALID_DEFINITION", "Installed YAML changed")
-        row = registry.prepare(row, submit, resume is not None)
+        row = registry.prepare(row, submit, resume is not None, passive=passive)
         failure = "START_FAILED"
         detail = "Service start interrupted"
         stage = "Service start"
@@ -205,8 +207,8 @@ def _launch(key, submit, resume=None):
 
 
 @_boundary
-def start_strategy(strategy_id, submit=False):
-    return _launch(strategy_id, submit)
+def start_strategy(strategy_id, submit=False, *, passive=False):
+    return _launch(strategy_id, submit, passive=passive)
 
 
 @_boundary

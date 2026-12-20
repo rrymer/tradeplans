@@ -1,5 +1,6 @@
 """One service invocation consumes exactly one explicit start request."""
 from contextlib import contextmanager
+from dataclasses import asdict
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ from . import native, registry
 def _session(row, stopping):
     instance = row["instance_id"]
     digest = row["definition_hash"]
+    if row["passive"] and (row["submit"] or row["resuming"]):
+        raise ValueError("Passive monitoring cannot submit or resume")
     if row["submit"]:
         resume = bool(row["resuming"])
         with running_live(row["file_path"], submit=True, resume=instance if resume else None,
@@ -28,6 +31,24 @@ def _session(row, stopping):
         source = Path(row["file_path"]).read_bytes()
         if sha256(source).hexdigest() != digest:
             raise ValueError("Installed definition changed")
+        if row["passive"]:
+            from tradeplans.brokers.schwab.contracts import resolve_option
+            from tradeplans.monitoring.strategy import observe_step, schwab_snapshot
+            from tradeplans.strategy.loader import YamlDocumentLoader
+            from tradeplans.strategy.resolver import ContractResolver
+
+            plan = YamlDocumentLoader(resolver=ContractResolver(resolve_option)).load(
+                source.decode("utf-8-sig")
+            )
+
+            def preview():
+                context = schwab_snapshot(plan, read_account_positions=True)
+                observation = observe_step(plan, context)
+                registry.observe(instance, asdict(observation))
+                return False
+
+            yield preview
+            return
         plan = _load(source)
         with open(os.devnull, "w") as sink:
             runner = SimulatedRunner(plan, poll_seconds=5, journal=StdoutJournal(stream=sink, pretty=False),

@@ -41,9 +41,60 @@ class ServiceTests(unittest.TestCase):
             db.executescript(database.schema_sql().split("CREATE TABLE strategy_service")[0])
             db.execute("PRAGMA user_version=6")
             db.execute("INSERT INTO strategy_instance VALUES ('old','digest','acct','entry',0)")
-        self.assertEqual(database.migrate(), 7)
+        self.assertEqual(database.migrate(), database.SCHEMA_VERSION)
         self.assertEqual(services.get_instance("old").records[0]["state"], "UNMANAGED")
-        self.assertEqual(database.initialize(), 7)
+        self.assertEqual(database.initialize(), database.SCHEMA_VERSION)
+
+    def test_existing_services_migrate_as_non_passive(self):
+        with closing(sqlite3.connect(conf.DB_PATH)) as db, db:
+            db.executescript(database.schema_sql().split("CREATE TABLE strategy_service")[0])
+            db.executescript(database._migration_sql("007_strategy_service.sql"))
+            db.execute("PRAGMA user_version=7")
+            db.execute("""INSERT INTO strategy_service
+                (service_id,strategy_id,file_path,definition_hash,service_name,current,
+                 instance_id,submit,state,installed_at,updated_at)
+                VALUES ('one','example','example.yaml','digest','slot',1,'live',1,'STOPPED','a','b')""")
+        self.assertEqual(database.migrate(), database.SCHEMA_VERSION)
+        row = registry.current("example")
+        self.assertEqual((row["submit"], row["passive"], row["last_observation"]), (1, 0, None))
+        with self.assertRaises(sqlite3.IntegrityError):
+            registry.transition(row, "STARTING", passive=True)
+
+    def test_passive_observes_real_account_inputs_without_executing(self):
+        row = registry.prepare(self.register(), False, False, passive=True)
+        registry.transition(row, "RUNNING")
+        flat = [{"securitiesAccount": {"positions": []}}]
+        held = [{"securitiesAccount": {"positions": [
+            {"instrument": {"symbol": "SPY"}, "longQuantity": 1}]}}]
+        quotes = {"SPY": {"quote": {"askPrice": 499, "bidPrice": 498, "lastPrice": 499}}}
+        with (patch("tradeplans.brokers.schwab.api.get_positions", side_effect=[flat, held]),
+              patch("tradeplans.brokers.schwab.quotes.get_quotes", return_value=quotes),
+              patch.object(worker, "running_live", side_effect=AssertionError),
+              patch.object(worker, "SimulatedRunner", side_effect=AssertionError),
+              worker._session(row, lambda: False) as update):
+            self.assertFalse(update())
+            first = services.get_instance(row["instance_id"]).records[0]
+            self.assertIsNone(first["journal"])
+            signal = first["last_observation"]
+            self.assertTrue(signal["triggered"])
+            self.assertIn("BUY", signal["action"])
+            self.assertEqual(signal["next_step"], "manage")
+            self.assertFalse(update())
+            last = services.get_strategy("example").records[0]["last_observation"]
+            self.assertFalse(last["triggered"])
+            self.assertEqual(last["step"], "enter")
+            self.assertIn("observed_at", last)
+            self.assertFalse(registry.exposed("example"))
+
+    def test_passive_cli_and_invalid_combinations(self):
+        self.register()
+        self.assertEqual(services.start_strategy("example", True, passive=True).code, "INVALID_STATE")
+        self.assertEqual(services.start_strategy("example", passive="true").code, "INVALID_STATE")
+        self.start.assert_not_called()
+        with patch.object(services, "start_strategy", return_value=services.Result("OK")) as start:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["strategy", "start", "example", "--passive"]), 0)
+            start.assert_called_once_with("example", False, passive=True)
 
     def test_install_and_remove(self):
         source = self.source.read_text()
@@ -227,6 +278,46 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(services.start_strategy("example", True).code, "INVALID_STATE")
         self.remove.assert_not_called()
         self.start.assert_not_called()
+
+    def test_passive_service_can_monitor_stopped_exposure_and_stop(self):
+        from tradeplans.store.journal import SQLiteJournal
+        row = registry.prepare(self.register(), True, False)
+        registry.transition(row, "STOPPED")
+        with SQLiteJournal(row["instance_id"], row["definition_hash"], "test") as journal:
+            journal.activate("enter", plan_id="example")
+        with closing(database.connect()) as db, db:
+            db.execute("INSERT INTO strategy_owned_leg VALUES (?, 'shares', 'EQUITY', 'SPY', 1)",
+                       (row["instance_id"],))
+        stop = threading.Event()
+        polled = threading.Event()
+        thread = threading.Thread(target=worker.execute, args=(row["service_name"], stop))
+        self.pid.side_effect = lambda _: os.getpid() if thread.is_alive() else None
+        self.start.side_effect = lambda _: thread.start()
+        publish = registry.observe
+
+        def capture(*args):
+            publish(*args)
+            polled.set()
+
+        with (patch("tradeplans.monitoring.strategy.schwab_snapshot",
+                    return_value={"positions.shares.is_flat": True, "market.ask": 499}) as snapshot,
+              patch.object(registry, "observe", side_effect=capture),
+              patch.object(worker, "running_live", side_effect=AssertionError),
+              patch.object(worker, "SimulatedRunner", side_effect=AssertionError)):
+            try:
+                result = services.start_strategy("example", passive=True)
+                self.assertEqual(result.code, "OK", result)
+                instance = result.records[0]["instance_id"]
+                self.assertTrue(polled.wait(5))
+                self.assertEqual(snapshot.call_args.kwargs, {"read_account_positions": True})
+                self.assertEqual(services.stop_strategy(instance).code, "OK")
+            finally:
+                stop.set()
+                if thread.ident is not None:
+                    thread.join(5)
+        self.assertEqual(services.resume_strategy(instance, True).code, "INVALID_STATE")
+        self.assertEqual(services.remove_strategy("example").code, "INVALID_STATE")
+        self.assertTrue(registry.exposed("example"))
 
     def test_pid_reuse_is_not_a_match(self):
         self.pid.return_value = os.getpid()

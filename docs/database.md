@@ -1,6 +1,6 @@
 # SQLite schema
 
-Current version: **7** (SQLite PRAGMA user_version). The authoritative SQL
+Current version: **8** (SQLite PRAGMA user_version). The authoritative SQL
 is [schema.sql](../src/tradeplans/store/schema/schema.sql). Migration 001 creates
 the same layout for empty databases or adopts a validated legacy version 0
 database without changing its records. Migration 002 adds durable strategy execution tables while preserving the legacy account position cache.
@@ -60,7 +60,7 @@ Migration SQL executes inside BEGIN IMMEDIATE and updates user_version in
 the same transaction; errors roll back both DDL and the version. Never
 downgrade an unknown future version. Test migration against a realistic
 prior-version database and ensure packaged SQL resources are available.
-The validator recognizes the supported version 1, 2, 3, 4, 5, 6 and 7 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
+The validator recognizes the supported version 1, 2, 3, 4, 5, 6, 7 and 8 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
 
 
 ### Follow the execution journal
@@ -131,3 +131,13 @@ the service name in a SQLite immediate transaction before inserting INSTALLED.
 Removing an inactive registration releases the slot and retains historical
 rows. Provisioning, repair and deprovisioning share the allocation lock.
 A missing assigned slot remains reserved for repair. No new schema is needed.
+
+## Passive strategy monitoring (version 8)
+
+Migration 008 adds `passive` and `last_observation` to `strategy_service`.
+Existing records default to `passive=0` with no observation. A passive row
+requires both `submit=0` and `resuming=0`. Only a current, running passive
+instance can publish an observation. The worker replaces a single JSON
+snapshot on each poll and uses its own `observed_at` timestamp so updates
+do not race with the lifecycle transition check on `updated_at`.
+No execution journal or position ownership records are created by monitoring.

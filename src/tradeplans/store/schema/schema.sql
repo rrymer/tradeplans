@@ -1,4 +1,4 @@
--- Current schema, version 7. Keep synchronized with migrations.
+-- Current schema, version 8. Keep synchronized with migrations.
 CREATE TABLE positions (
     id TEXT PRIMARY KEY,
     instrument_key TEXT NOT NULL,
@@ -283,7 +283,9 @@ CREATE TABLE strategy_service (
     process_started_at TEXT,
     installed_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    exit_detail TEXT
+    exit_detail TEXT,
+    passive INTEGER NOT NULL DEFAULT 0 CHECK(passive IN (0,1) AND (passive=0 OR (submit=0 AND resuming=0))),
+    last_observation TEXT CHECK(last_observation IS NULL OR passive=1)
 );
 CREATE UNIQUE INDEX installed_strategy ON strategy_service(strategy_id) WHERE current=1;
 CREATE UNIQUE INDEX installed_path ON strategy_service(file_path) WHERE current=1;

@@ -36,4 +36,23 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(reply.structured_content["code"], "PERMISSION_DENIED")
                     method.assert_not_called()
                     await client.call_tool(tool, {key: "abc"})
-                    method.assert_called_once_with("abc", False)
+                    if tool == "start_strategy":
+                        method.assert_called_once_with("abc", False, passive=False)
+                    else:
+                        method.assert_called_once_with("abc", False)
+
+    async def test_passive_observation_requires_no_live_gate_and_excludes_submit(self):
+        from mcp import Client
+        from tradeplans.mcp.server import server
+        from tradeplans import services
+
+        async with Client(server) as client:
+            with patch.object(services, "start_strategy", return_value=services.Result("OK")) as start:
+                args = {"strategy_id": "abc", "passive": True}
+                result = await client.call_tool("start_strategy", args)
+                self.assertEqual(result.structured_content["code"], "OK")
+                conflict = await client.call_tool("start_strategy", dict(args, submit=True))
+                self.assertEqual(conflict.structured_content["code"], "INVALID_STATE")
+                invalid = await client.call_tool("start_strategy", dict(args, passive="yes"))
+                self.assertTrue(invalid.is_error)
+                start.assert_called_once_with("abc", False, passive=True)
