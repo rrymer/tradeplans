@@ -140,9 +140,11 @@ class ServiceHTTPTests(unittest.IsolatedAsyncioTestCase):
 class WindowsMCPTests(unittest.TestCase):
     def setUp(self):
         from tradeplans.mcp import windows
+        from tradeplans import windows_service
         self.w = windows
+        self.host = windows_service
         self.name = service_config.service_name()
-        self.scm = windows.scm
+        self.scm = windows_service.scm
 
     def state(self, state, pid=0, code=0):
         return {"CurrentState": state, "ProcessId": pid, "Win32ExitCode": code,
@@ -153,8 +155,8 @@ class WindowsMCPTests(unittest.TestCase):
         with (patch.object(scm, "OpenSCManager"), patch.object(scm, "OpenService") as open_service,
               patch.object(scm, "CloseServiceHandle"), patch.object(scm, "QueryServiceStatusEx") as read,
               patch.object(scm, "StartService") as start, patch.object(scm, "ControlService") as stop,
-              patch.object(w.time, "sleep")):
-            open_service.side_effect = w.pywintypes.error(1060, "OpenService", "absent")
+              patch.object(self.host.time, "sleep")):
+            open_service.side_effect = self.host.pywintypes.error(1060, "OpenService", "absent")
             self.assertEqual(w.manage("status")["state"], "NOT_INSTALLED")
             open_service.side_effect = None
             read.side_effect = [self.state(scm.SERVICE_STOPPED),
@@ -172,7 +174,7 @@ class WindowsMCPTests(unittest.TestCase):
         with (patch.object(scm, "OpenSCManager"), patch.object(scm, "OpenService"),
               patch.object(scm, "CloseServiceHandle"), patch.object(scm, "QueryServiceStatusEx") as read,
               patch.object(scm, "StartService") as start, patch.object(scm, "ControlService") as stop,
-              patch.object(w.time, "sleep")):
+              patch.object(self.host.time, "sleep")):
             read.side_effect = [
                 self.state(scm.SERVICE_RUNNING, 123),
                 self.state(scm.SERVICE_STOP_PENDING, 123), self.state(scm.SERVICE_STOPPED),
@@ -189,10 +191,10 @@ class WindowsMCPTests(unittest.TestCase):
 
     def test_provision_uses_dedicated_account_and_narrow_grant(self):
         w, scm = self.w, self.scm
-        sid, user = w._account(None)
-        with (patch.object(w, "_require_admin"), patch.object(w, "_account", return_value=(sid, user)),
-              patch.object(w, "_grant") as grant, patch.object(w, "getpass", return_value="test-only"),
-              patch.object(w.sys, "stdin", MagicMock()), patch.object(w.security, "LogonUser"),
+        sid, user = self.host._account(None)
+        with (patch.object(self.host, "_require_admin"), patch.object(self.host, "_account", return_value=(sid, user)),
+              patch.object(self.host, "_grant") as grant, patch.object(self.host, "getpass", return_value="test-only"),
+              patch.object(self.host.sys, "stdin", MagicMock()), patch.object(self.host.security, "LogonUser"),
               patch.object(scm, "OpenSCManager"), patch.object(scm, "CloseServiceHandle"),
               patch.object(scm, "CreateService") as create,
               patch.object(scm, "QueryServiceStatusEx", return_value=self.state(scm.SERVICE_STOPPED))):
@@ -207,14 +209,14 @@ class WindowsMCPTests(unittest.TestCase):
 
     def test_deprovision_refuses_running_or_altered_service(self):
         w, scm = self.w, self.scm
-        sid, user = w._account(None)
-        payload = service_config.encode(w.security.ConvertSidToStringSid(sid), 8000, False)
+        sid, user = self.host._account(None)
+        payload = service_config.encode(self.host.security.ConvertSidToStringSid(sid), 8000, False)
         image = service_config.image(self.name, payload)
-        with (patch.object(w, "_require_admin"), patch.object(scm, "OpenSCManager"),
+        with (patch.object(self.host, "_require_admin"), patch.object(scm, "OpenSCManager"),
               patch.object(scm, "OpenService"), patch.object(scm, "CloseServiceHandle"),
               patch.object(scm, "DeleteService") as delete,
               patch.object(scm, "QueryServiceStatusEx") as status,
-              patch.object(w.security, "LookupAccountName", return_value=(sid, "", 1)),
+              patch.object(self.host.security, "LookupAccountName", return_value=(sid, "", 1)),
               patch.object(scm, "QueryServiceConfig") as config):
             status.return_value = self.state(scm.SERVICE_RUNNING, 123)
             with self.assertRaises(ValueError):
