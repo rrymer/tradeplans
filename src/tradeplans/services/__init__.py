@@ -135,7 +135,7 @@ def _blocked(row, blockers):
 def _launch(key, submit, resume=None):
     if submit is not True:
         return Result("INVALID_STATE", "Live execution requires explicit submit=True")
-    with _lock(key):
+    with _lock(key), pool.lock() if pool.enabled() else nullcontext():
         row = registry.current(key)
         if not row:
             return _result(None)
@@ -329,6 +329,44 @@ def service_status():
     free = sum(slot["available"] for slot in records)
     total = sum(slot["state"] != "MISSING" for slot in records)
     return Result("OK", f"{free} available of {total} provisioned", records)
+
+
+@_boundary
+def strategy_version():
+    """Inspect selected worker distribution and observed per-service process version."""
+    from importlib.metadata import version
+    from tradeplans.strategy_release import (configured_pointer, current_packages, package_version,
+                                             matches_image, reported_version)
+    pointer = configured_pointer()
+    if pointer is None:
+        return Result("INVALID_STATE", "Strategy release selector not configured")
+    if not pool.enabled():
+        return Result("UNSUPPORTED", "Service pools require Windows")
+    from tradeplans.windows_service import query_definition
+    db = database.default_db_path()
+    with pool.lock():
+        selected = package_version(current_packages(pointer))
+        records = []
+        for name, state in sorted(pool.inventory().items()):
+            try:
+                configured = matches_image(query_definition(name)[3], pointer, name)
+            except Exception:
+                configured = False
+            observed = None
+            if state == "RUNNING" and configured:
+                try:
+                    pid = native.pid(name)
+                    observed = reported_version(db, name, pid, native.process_start(pid))
+                except Exception:
+                    pass
+            records.append(dict(service_name=name, state=state,
+                                configured_version=selected if configured else None,
+                                running_version=observed,
+                                version_status=("UNVERIFIED" if not configured else
+                                    "SELECTED" if state == "STOPPED" else
+                                    "MATCH" if observed == selected else
+                                    "MISMATCH" if observed is not None else "UNVERIFIED")))
+    return Result("OK", f"Selected strategy version {selected}; controller version {version('tradeplans')}", records)
 
 
 def _missing_journal(instance_id):

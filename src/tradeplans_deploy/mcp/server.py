@@ -57,6 +57,12 @@ def service_status() -> Result:
 
 
 @server.tool(annotations=_read)
+def strategy_version() -> Result:
+    """Read selected strategy release and per-service configured/running versions. Does not import candidate code."""
+    return services.strategy_version()
+
+
+@server.tool(annotations=_read)
 def list_strategies() -> Result:
     """List installed strategies and their exact IDs in this environment."""
     return services.list_strategies()

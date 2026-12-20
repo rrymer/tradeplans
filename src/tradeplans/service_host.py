@@ -15,6 +15,7 @@ def main():
         name, payload = sys.argv[1:]
     owner, settings = json.loads(base64.urlsafe_b64decode(payload))
     os.environ.pop("TRADEPLANS_ENV_DIR", None)
+    os.environ.pop("TRADEPLANS_STRATEGY_CURRENT", None)
     os.environ.update(settings)
     stop = Event()
 

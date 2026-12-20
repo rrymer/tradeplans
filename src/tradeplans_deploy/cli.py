@@ -28,12 +28,18 @@ def build_parser():
             provision.add_argument("--log-level", choices=("debug", "info", "warn"), default="info")
         for verb in ("status", "start", "stop", "restart", "deprovision"):
             commands.add_parser(verb)
+    release = components.add_parser("release", help="Prepare and activate verified strategy releases")
+    from tradeplans_deploy.activation import add_parser
+    add_parser(release.add_subparsers(dest="command", required=True))
     return parser
 
 
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.component == "release":
+        from tradeplans_deploy.activation import cli
+        return cli(args)
     if args.component == "mcp" and args.command == "serve":
         if find_spec("mcp") is None:
             print("Install TradePlans with the mcp extra", file=sys.stderr)

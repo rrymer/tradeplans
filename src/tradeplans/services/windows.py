@@ -47,13 +47,13 @@ def _account(value):
 
 
 def _grant(service, sid):
-    """Add only the three operational rights, preserving existing ACEs."""
+    """Grant lifecycle and read-only configuration rights, preserving existing ACEs."""
     flag = security.DACL_SECURITY_INFORMATION
     descriptor = scm.QueryServiceObjectSecurity(service, flag)
     acl = descriptor.GetSecurityDescriptorDacl()
     if acl is None:
         raise ValueError("Refusing to modify a service without a DACL")
-    mask = scm.SERVICE_START | scm.SERVICE_STOP | scm.SERVICE_QUERY_STATUS
+    mask = scm.SERVICE_START | scm.SERVICE_STOP | scm.SERVICE_QUERY_STATUS | scm.SERVICE_QUERY_CONFIG
     for index in range(acl.GetAceCount()):
         ace = acl.GetAce(index)
         if ace[0][0] == security.ACCESS_ALLOWED_ACE_TYPE and ace[2] == sid:
@@ -109,6 +109,10 @@ def _image(name, sid):
     bootstrap = ("import runpy,site,sys;site.addsitedir(sys.argv.pop(1));"
                  "runpy.run_module('tradeplans.service_host',run_name='__main__')")
     payload = native.command(name, owner=security.ConvertSidToStringSid(sid))[-1]
+    from tradeplans.strategy_release import configured_pointer, current_packages, image_prefix
+    if pointer := configured_pointer():
+        current_packages(pointer)
+        return image_prefix(sys._base_executable, pointer, name) + " " + payload
     return subprocess.list2cmdline([sys._base_executable, "-I", "-S", "-c",
                                    bootstrap, packages, name, payload])
 
