@@ -203,3 +203,22 @@ def normalize_volume(bars: pd.DataFrame, window: int, *, center: bool = False,
             zscore, window=window, center=center, warmup=warmup
         )
     return work[["vol_log", "vol_z"]].set_axis(order).sort_index().set_axis(bars.index)
+
+
+def rogers_satchell(bars: pd.DataFrame) -> pd.Series:
+    """Return each candle's unannualized Rogers-Satchell variance contribution.
+
+    Average contributions over equal-duration bars to estimate per-bar variance.
+    Missing OHLC values propagate. No inter-bar or overnight term is included.
+    """
+    fields = ("open", "high", "low", "close")
+    if not bars.columns.is_unique or not set(fields).issubset(bars):
+        raise ValueError("expected unique columns including open, high, low and close")
+    o, h, low, c = (_numeric(bars[key]) for key in fields)
+    if any((s <= 0).any() for s in (o, h, low, c)):
+        raise ValueError("observed prices must be positive")
+    if ((low > h) | (o < low) | (o > h) | (c < low) | (c > h)).any():
+        raise ValueError("inconsistent candle extremes")
+    upper = np.log(h / o) * np.log(h / c)
+    lower = np.log(low / o) * np.log(low / c)
+    return (upper + lower).rename("rs_var")

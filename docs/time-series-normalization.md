@@ -153,3 +153,21 @@ Use window=1 for consecutive candle comparisons. Windows span sessions.
 Order comes from bar_start, datetime, a DatetimeIndex or finally row order.
 The output preserves input order and index. Nullable booleans distinguish
 incomplete reference windows and missing measurements from False.
+
+### Rogers–Satchell variance
+
+For equal-duration candles from one instrument in time order:
+
+```python
+rs = analytics.rogers_satchell(bars)
+variance = rs.rolling(20).mean()
+volatility = variance ** 0.5
+rs_z = analytics.zscore(rs, window=60)
+```
+
+Each contribution is ln(H/O) ln(H/C) + ln(L/O) ln(L/C). It excludes
+inter-bar gaps. A candle opening at its low and closing at its high
+contributes zero. With the same range, a return to the opening low
+contributes ln(H/L) squared. Neither observation reveals the entire path.
+Standardize contributions directly to retain zero values. A rolling mean
+estimates per-bar variance and its square root gives unannualized volatility.

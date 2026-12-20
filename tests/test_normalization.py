@@ -215,3 +215,28 @@ class VolumeTests(unittest.TestCase):
                     bars.assign(bar_start=bars.bar_start.dt.tz_localize(None))):
             with self.assertRaises(ValueError):
                 self.normalize(bad, 2)
+
+
+class RogersSatchellTests(unittest.TestCase):
+    def test_round_trip_and_directional_bars(self):
+        from tradeplans.analytics import rogers_satchell
+
+        bars = pd.DataFrame(
+            [[100, 110, 100, 100], [100, 110, 100, 110], [110, 110, 100, 100],
+             [100, 100, 100, 100], [100, 110, 90, 100], [100, 110, 90, np.nan]],
+            columns=["open", "high", "low", "close"], index=[1, 1, 2, 3, 4, 5],
+        )
+        expected = pd.Series([math.log(1.1)**2, 0, 0, 0,
+                              math.log(1.1)**2 + math.log(.9)**2, np.nan],
+                             index=bars.index, name="rs_var")
+        pd.testing.assert_series_equal(rogers_satchell(bars), expected)
+        pd.testing.assert_series_equal(rogers_satchell(bars * 10), expected)
+
+    def test_invalid_candles(self):
+        from tradeplans.analytics import rogers_satchell
+
+        bar = pd.DataFrame([dict(open=10, high=12, low=8, close=11)])
+        for bad in (bar.assign(high=10), bar.assign(low=0), bar.assign(close=np.inf),
+                    bar.assign(open=7), bar.drop(columns="low")):
+            with self.assertRaises(ValueError):
+                rogers_satchell(bad)
