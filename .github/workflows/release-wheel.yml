@@ -60,6 +60,8 @@ jobs:
           uv pip install --python .release-smoke/bin/python --no-deps dist/*.whl
           .release-smoke/bin/python -m tradeplans --version
           .release-smoke/bin/python -m tradeplans --help
+          .release-smoke/bin/tradeplans-deploy --help
+          .release-smoke/bin/tradeplans-deploy mcp serve --help
 
       - name: Attest wheel, dependency locks and manifest
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3

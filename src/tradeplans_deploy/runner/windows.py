@@ -1,7 +1,7 @@
 """Manage the locally configured GitHub Actions runner service, not deployments."""
 
 from tradeplans import windows_service
-from tradeplans.deploy import config
+from tradeplans_deploy.runner import config
 
 pywintypes = windows_service.pywintypes
 
