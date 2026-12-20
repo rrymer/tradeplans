@@ -35,7 +35,7 @@ def identity():
     return str(os.getuid())
 
 
-def command(name, *, owner=None):
+def service_settings():
     # Pass only explicit settings. Never copy the controller's entire environment.
     settings = {
         "TRADEPLANS_CONFIG_PATH": str(Path(conf.CONFIG_PATH).resolve()),
@@ -45,7 +45,11 @@ def command(name, *, owner=None):
     }
     if conf.ENV_DIR:
         settings["TRADEPLANS_ENV_DIR"] = str(conf.ENV_DIR)
-    payload = json.dumps([owner or identity(), settings]).encode()
+    return settings
+
+
+def command(name, *, owner=None):
+    payload = json.dumps([owner or identity(), service_settings()]).encode()
     return [sys.executable, "-I", "-m", "tradeplans.service_host", name,
             base64.urlsafe_b64encode(payload).decode()]
 
