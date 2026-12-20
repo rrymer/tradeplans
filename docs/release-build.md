@@ -1,8 +1,9 @@
 # Building a release wheel
 
 The **Release wheel** GitHub Actions workflow runs on publication of a
-GitHub release (including a published prerelease). Branch pushes, pull
-requests, and tag creation alone do not trigger it. It runs on GitHub's
+GitHub release (including a published prerelease), a push of a
+`uat-*` tag, or manual dispatch. Ordinary branch pushes and pull
+requests do not trigger it. It runs on GitHub's
 Ubuntu-hosted runner, never on the trading host or a self-hosted runner.
 
 ## Before publishing
@@ -23,6 +24,28 @@ dependency lock. It builds a platform-independent wheel, exports
 hash-pinned runtime dependencies with the MCP extra, smoke-tests the
 installed wheel without brokerage credentials, and generates GitHub
 build-provenance attestations.
+
+## Build for UAT without publishing a release
+
+To test an unmerged feature branch, push a fresh `uat-*` tag pointing
+to its intended commit after reviewing and signing the branch commits:
+
+```powershell
+$tag = "uat-$(git rev-parse --short HEAD)"
+git tag -s $tag -m "TradePlans UAT wheel"
+git push origin "refs/tags/$tag"
+```
+
+This triggers the workflow from the tagged commit even before the
+workflow is merged into the default branch. Once the workflow is on
+the default branch, Actions also supports manual dispatch against a
+branch or UAT tag. Neither path publishes a release. Both verify the
+exact checkout SHA, use the same locked wheel build, smoke tests and
+attestations, and produce an artifact named
+`tradeplans-uat-<run ID>-<run attempt>`. The manifest marks these builds
+with `build_kind: uat`, `release_id: null` and `prerelease: true`,
+regardless of package version. Never use them for production.
+Use a new tag for each changed commit; do not move existing tags.
 
 ## Retrieve the bundle
 

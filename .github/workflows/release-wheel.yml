@@ -3,18 +3,22 @@ name: Release wheel
 on:
   release:
     types: [published]
+  push:
+    tags: ["uat-*"]
+  workflow_dispatch:
 
 # Release jobs never run on the self-hosted deployment runner.
 permissions:
   contents: read
 
 concurrency:
-  group: release-wheel-${{ github.event.release.id }}
+  group: release-wheel-${{ github.event.release.id || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   build-wheel:
-    name: Build and attest release wheel
+    name: Build and attest wheel
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -22,7 +26,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Check out the exact release commit
+      - name: Check out the exact build commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
@@ -34,7 +38,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Validate release identity
+      - name: Validate build identity
         run: python .github/release_artifact.py validate
 
       - name: Set up uv
@@ -70,9 +74,9 @@ jobs:
 
       # Published immutable releases cannot accept new assets. Retain the
       # bundle on the release event's Actions run instead.
-      - name: Upload release wheel bundle
+      - name: Upload wheel bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tradeplans-release-${{ github.event.release.id }}-${{ github.run_attempt }}
+          name: ${{ github.event_name == 'release' && format('tradeplans-release-{0}-{1}', github.event.release.id, github.run_attempt) || format('tradeplans-uat-{0}-{1}', github.run_id, github.run_attempt) }}
           path: dist/*
           if-no-files-found: error

@@ -85,6 +85,54 @@ class TestReleaseArtifact(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "tag does not resolve"):
                 release_artifact.validate_checkout(self.identity())
 
+    def uat(self, event_name="push", ref="refs/tags/uat-pr95", **event):
+        return release_artifact.uat_identity(
+            event_name, {"ref": ref, **event}, "1.2.3",
+            **{**self.context, "ref": ref},
+        )
+
+    def test_uat_tag_is_not_a_published_release(self):
+        identity = self.uat()
+        self.assertEqual(identity["build_kind"], "uat")
+        self.assertIsNone(identity["release_id"])
+        self.assertTrue(identity["prerelease"])
+        self.assertEqual(identity["tag"], "uat-pr95")
+        self.assertEqual(identity["commit_sha"], self.sha)
+        with patch.object(release_artifact, "git", side_effect=[self.sha, self.sha]):
+            with patch.object(release_artifact.subprocess, "run") as run:
+                release_artifact.validate_checkout(identity)
+        run.assert_not_called()
+
+    def test_uat_tag_mismatch_rejected(self):
+        with patch.object(release_artifact, "git", side_effect=[self.sha, "b" * 40]):
+            with self.assertRaisesRegex(ValueError, "tag does not resolve"):
+                release_artifact.validate_checkout(self.uat())
+
+    def test_manual_build_checks_exact_sha_without_tag(self):
+        identity = self.uat("workflow_dispatch", "refs/heads/feature/windows-mcp-service")
+        self.assertIsNone(identity["tag"])
+        self.assertTrue(identity["prerelease"])
+        with patch.object(release_artifact, "git", return_value=self.sha) as git:
+            with patch.object(release_artifact.subprocess, "run") as run:
+                release_artifact.validate_checkout(identity)
+        git.assert_called_once_with("rev-parse", "HEAD")
+        run.assert_not_called()
+        with patch.object(release_artifact, "git", return_value="b" * 40):
+            with self.assertRaisesRegex(ValueError, "Checked-out commit"):
+                release_artifact.validate_checkout(identity)
+
+    def test_disallowed_uat_events(self):
+        for kind, ref, event in (
+            ("push", "refs/tags/v1.2.3", {}),
+            ("push", "refs/heads/feature", {}),
+            ("push", "refs/tags/uat-pr95", {"deleted": True}),
+            ("workflow_dispatch", "refs/tags/v1.2.3", {}),
+            ("pull_request", "refs/heads/feature", {}),
+        ):
+            with self.subTest(kind=kind, ref=ref, event=event):
+                with self.assertRaises(ValueError):
+                    self.uat(kind, ref, **event)
+
     def test_manifest_records_wheel_and_locks(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)

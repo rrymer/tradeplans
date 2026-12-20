@@ -1,4 +1,4 @@
-"""Validate a GitHub release build and record its deployable artifacts."""
+"""Validate a GitHub release or UAT build and record its artifacts."""
 
 from __future__ import annotations
 
@@ -40,6 +40,36 @@ def release_identity(event, version, *, ref, sha, repository, run_id, run_attemp
     }
 
 
+
+def uat_identity(event_name, event, version, *, ref, sha, repository, run_id, run_attempt):
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Expected an exact UAT commit SHA")
+    tag = None
+    if ref.startswith("refs/tags/uat-") and len(ref) > len("refs/tags/uat-"):
+        tag = ref.removeprefix("refs/tags/")
+    if event_name == "push":
+        if not tag or event.get("deleted") or event.get("ref") != ref:
+            raise ValueError("Expected a non-deleted uat-* tag push")
+    elif event_name == "workflow_dispatch":
+        if not tag and not ref.startswith("refs/heads/"):
+            raise ValueError("Manual UAT builds require a branch or uat-* tag")
+    else:
+        raise ValueError("Unsupported UAT build event")
+
+    return {
+        "repository": repository,
+        "build_kind": "uat",
+        "release_id": None,
+        "tag": tag,
+        "source_ref": ref,
+        "prerelease": True,
+        "commit_sha": sha,
+        "package_version": version,
+        "workflow_run_id": int(run_id),
+        "workflow_run_attempt": int(run_attempt),
+    }
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
@@ -47,9 +77,11 @@ def git(*args):
 def validate_checkout(identity):
     sha = identity["commit_sha"]
     if git("rev-parse", "HEAD") != sha:
-        raise ValueError("Checked-out commit differs from the release event SHA")
-    if git("rev-parse", "--verify", f"refs/tags/{identity['tag']}^{{commit}}") != sha:
-        raise ValueError("Release tag does not resolve to the release event SHA")
+        raise ValueError("Checked-out commit differs from the build event SHA")
+    if identity["tag"] is not None and git(
+        "rev-parse", "--verify", f"refs/tags/{identity['tag']}^{{commit}}"
+    ) != sha:
+        raise ValueError("Build tag does not resolve to the build event SHA")
     # Prereleases may be built for UAT from a feature branch. Production
     # deployment must independently reject them (and recheck main ancestry).
     if not identity["prerelease"]:
@@ -97,15 +129,18 @@ def main():
     args = parser.parse_args()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    identity = release_identity(
-        event,
-        version,
+    context = dict(
         ref=os.environ["GITHUB_REF"],
         sha=os.environ["GITHUB_SHA"],
         repository=os.environ["GITHUB_REPOSITORY"],
         run_id=os.environ["GITHUB_RUN_ID"],
         run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
     )
+    event_name = os.environ["GITHUB_EVENT_NAME"]
+    if event_name == "release":
+        identity = release_identity(event, version, **context)
+    else:
+        identity = uat_identity(event_name, event, version, **context)
     validate_checkout(identity)
     if args.command == "manifest":
         result = write_manifest(Path("dist"), identity)
