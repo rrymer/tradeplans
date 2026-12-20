@@ -30,6 +30,8 @@ For example, save this equity-only strategy as `plan.yaml`:
 strategy:
   id: example
   name: example_workflow
+  streams:
+    spy: {source: "SCHWAB:SPY", timeframe: quote}
   positions:
     shares: {type: EQUITY, symbol: SPY}
   entry: open

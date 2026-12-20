@@ -90,7 +90,8 @@ class ConditionTests(unittest.TestCase):
 
     def test_candle_timeframe_is_not_silently_treated_as_quote(self):
         plan = YamlDocumentLoader().load(PLAN.replace('timeframe: quote',
-                                                       'timeframe: 1h'))
+                                                       'timeframe: 1h').replace(
+            '  streams:', '  streams:\n    live: {source: SCHWAB:SPY, timeframe: quote}'))
         with self.assertRaisesRegex(PlanConditionError, "timeframe: quote"):
             schwab_snapshot(plan)
 

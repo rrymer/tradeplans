@@ -93,6 +93,8 @@ strategy:
   version: 1
   streams:
     spx: {source: "SCHWAB:SPX", timeframe: quote}
+    quote0: {source: "SCHWAB:SPXW  261218P06000000", timeframe: quote}
+    quote1: {source: "SCHWAB:SPXW  261218P05950000", timeframe: quote}
   positions:
     put_spread:
       type: OPTIONS

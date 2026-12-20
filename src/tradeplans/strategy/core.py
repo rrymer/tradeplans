@@ -513,46 +513,8 @@ class Strategy:
                         errors.append(f"{path}: entry action requires sizing")
                     if isinstance(action, Close) and action.sizing is not None:
                         errors.append(f"{path}: CLOSE uses quantity, not sizing")
-        # Reference paths are statically checked, not resolved from the broker.
-        stream_aliases = {stream.alias for stream in self.streams}
-        parameter_context = self.parameter_context()
-        for step in steps:
-            for rule_index, rule in enumerate(step.rules):
-                expressions = [rule.condition]
-                for action in rule.actions:
-                    expressions.extend(action_expressions(action))
-                for reference in set().union(*(expr.references() for expr in expressions)):
-                    parts = reference.split(".")
-                    if len(parts) == 2 and parts[0] == "parameters":
-                        if parts[1] not in self.parameters or type(self.parameters[parts[1]]) not in (int, float, bool, str):
-                            errors.append(f"Unknown or non-scalar parameter {reference!r}")
-                    elif len(parts) == 6 and parts[0] == "positions" and parts[2] == "legs" and parts[4] == "parameters":
-                        if reference not in parameter_context:
-                            errors.append(f"{step.key}.rule[{rule_index}]: unknown leg parameter {reference!r}")
-                    elif len(parts) == 4 and parts[0] == "positions" and parts[2] == "parameters":
-                        position = self.positions.get(parts[1])
-                        if position is None or parts[3] not in position.parameters:
-                            errors.append(f"{step.key}.rule[{rule_index}]: unknown position parameter {reference!r}")
-                    elif len(parts) == 4 and parts[:2] == ["account", "positions"]:
-                        if parts[2] not in self.positions or parts[3] not in {"quantity", "is_flat"}:
-                            errors.append(f"{step.key}.rule[{rule_index}]: unknown account reference {reference!r}")
-                    elif len(parts) == 3 and parts[0] == "positions":
-                        alias, attribute = parts[1:]
-                        position = self.positions.get(alias)
-                        valid_attributes = {"quantity", "is_flat", "pnl", "market_value"}
-                        if (position is None or attribute not in valid_attributes):
-                            errors.append(
-                                f"{step.key}.rule[{rule_index}]: unknown position reference {reference!r}"
-                            )
-                    elif len(parts) == 2 and parts[0] in stream_aliases:
-                        if parts[1] not in {"close", "ask", "bid", "mark"}:
-                            errors.append(
-                                f"{step.key}.rule[{rule_index}]: unknown stream field {reference!r}"
-                            )
-                    else:
-                        errors.append(
-                            f"{step.key}.rule[{rule_index}]: unknown reference {reference!r}"
-                        )
+        from tradeplans.strategy.validation import validate_semantics
+        errors.extend(validate_semantics(self))
         return ValidationReport(tuple(errors))
 
     def __str__(self) -> str:

@@ -136,6 +136,8 @@ class ProcessTests(unittest.TestCase):
   id: plan_SYMBOL
   name: plan_SYMBOL
   version: 1
+  streams:
+    quote0: {source: "SCHWAB:SYMBOL", timeframe: quote}
   positions:
     shares: {type: EQUITY, symbol: SYMBOL}
   entry: enter

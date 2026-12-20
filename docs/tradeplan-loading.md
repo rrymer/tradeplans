@@ -178,6 +178,12 @@ classDiagram
 
 ## 2. Market streams, positions, and instrument identity
 
+Every position needs a declared quote stream for its symbol, including market orders and adopted holdings. For options, cover each resolved leg with its exact OCC symbol. Multiple positions can share a quote. Additional observation streams are unrestricted.
+
+A direct stream reference in a single-instrument limit or stop price must use a matching quote. Multi-leg net prices and calculated prices receive numeric type checks only. The validator makes no assumptions about which instruments a formula should combine.
+
+All steps are checked at load time, even inactive ones. Conditions must be Boolean. Sizing, quantity and price expressions must be numeric. Use `{ref: positions.spread.legs.short_put.parameters.threshold}` to read a named leg parameter. A bare path is a literal string. Runtime checks still apply to actual observations.
+
 A trading strategy declares a **nonempty `strategy.positions` mapping**. This is the contract for exposure *belonging to this strategy*, not a second source of truth about account holdings. Streams supply market observations. A position declaration supplies instrument membership and a name by which rules and actions can find exposure. Normally one underlying is used, but an options position can have multiple legs.
 
 Single equity:
@@ -198,6 +204,8 @@ strategy:
   name: spx_put_credit
   streams:
     spx: {source: "SCHWAB:$SPX", timeframe: quote}
+    short_put: {source: "SCHWAB:SPXW  261218P06000000", timeframe: quote}
+    long_put: {source: "SCHWAB:SPXW  261218P05950000", timeframe: quote}
   positions:
     credit_spread:
       type: OPTIONS
@@ -449,6 +457,8 @@ strategy:
   name: spx_put_credit_example
   streams:
     spx: {source: "SCHWAB:$SPX", timeframe: quote}
+    short_put: {source: "SCHWAB:SPXW  261218P06000000", timeframe: quote}
+    long_put: {source: "SCHWAB:SPXW  261218P05950000", timeframe: quote}
   positions:
     credit_spread:
       type: OPTIONS
@@ -607,6 +617,8 @@ This is a complete, equity-only example of the supported YAML subset:
 strategy:
   id: example
   name: example_workflow
+  streams:
+    spy: {source: "SCHWAB:SPY", timeframe: quote}
   version: 1
   positions:
     spy: {type: EQUITY, symbol: SPY}
