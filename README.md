@@ -187,6 +187,12 @@ This listener has no authentication. Keep it private. Only enable `--allow-live`
 when every local caller is trusted to trade. Each live start or resume also
 requires the literal boolean `submit=true`. No tool accepts an environment override.
 
+#### Windows deployment runner service
+
+The separate `tradeplans-deploy` command manages the local GitHub Actions runner.
+See [Windows runner service setup](docs/deploy-runner.md). It does not deploy
+TradePlans or migrate the database.
+
 #### Windows MCP service
 
 Instead of leaving a foreground MCP process running, provision a dedicated
