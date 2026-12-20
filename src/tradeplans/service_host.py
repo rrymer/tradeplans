@@ -7,8 +7,8 @@ import sys
 from threading import Event
 
 
-def _windows(name, run, stop):
-    """Minimal SCM host. A stop control requests cooperative journal shutdown."""
+def _windows(name, run, stop, *, ready_after_start=False):
+    """Minimal SCM host. A stop control requests cooperative service shutdown."""
     import ctypes as c
     from ctypes.wintypes import DWORD, HANDLE, LPWSTR
 
@@ -29,20 +29,25 @@ def _windows(name, run, stop):
     api.SetServiceStatus.argtypes = [HANDLE, c.POINTER(Status)]
     api.StartServiceCtrlDispatcherW.argtypes = [c.POINTER(Entry)]
     handle = None
+    current_state = 2
 
     def report(state, error=0):
+        nonlocal current_state
         status = Status(16, state, 5 if state == 4 else 0, error, 0,
-                        int(state == 3), 60000 if state == 3 else 0)
+                        int(state in (2, 3)), 60000 if state in (2, 3) else 0)
         if not api.SetServiceStatus(handle, c.byref(status)):
             raise c.WinError(c.get_last_error())
+        current_state = state
 
     @handler_type
     def control(code):
         if code in (1, 5):
-            stop.set()
-            report(3)
+            try:
+                report(3)
+            finally:
+                stop.set()
         elif code == 4:
-            report(3 if stop.is_set() else 4)
+            report(current_state)
 
     @main_type
     def service_main(argc, argv):
@@ -50,9 +55,12 @@ def _windows(name, run, stop):
         handle = register(name, control)
         if not handle:
             return
-        report(4)
+        report(2 if ready_after_start else 4)
         try:
-            run()
+            if ready_after_start:
+                run(lambda: report(4) if not stop.is_set() else None)
+            else:
+                run()
         except Exception:
             report(1, 1064)
         else:

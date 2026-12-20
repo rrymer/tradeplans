@@ -19,7 +19,7 @@ from .commands import positions
 from .commands import monitor
 from .commands import analytics
 from .commands import options
-from .commands import strategy, services
+from .commands import strategy, services, mcp
 from .commands import dashboard
 
 _HANDLERS = {
@@ -36,6 +36,7 @@ _HANDLERS = {
     "options": options.run,
     "strategy": strategy.run,
     "services": services.run,
+    "mcp": mcp.run,
     "dashboard": dashboard.run,
 }
 
@@ -118,7 +119,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not args.dry_run or args.pretty is True:
                 raise CommandError("--journal requires --dry-run and compact JSONL (not --pretty)")
         offline = offline or (args.command == "dashboard" and args.journal is not None)
-        if not offline and (args.command not in ("init", "strategy") or _is_task(args)):
+        if not offline and (args.command not in ("init", "strategy", "mcp") or _is_task(args)
+                            or (args.command == "mcp" and args.mcp_command == "provision")):
             conf.ensure_config_file()
         if args.command == "strategy" and args.strategy_command == "run":
             if args.submit:
