@@ -174,3 +174,156 @@ class CenteredScoreTests(unittest.TestCase):
         self.assertAlmostEqual(z.iloc[75], -14.5 / x.iloc[:30].std())
         self.assertAlmostEqual(z.iloc[74], 15 / x.iloc[:31].std())
         self.assertAlmostEqual(z.iloc[30], 0.5 / x.iloc[:60].std())
+
+
+class VolumeTests(unittest.TestCase):
+    def setUp(self):
+        from tradeplans.analytics import normalize_volume
+        self.normalize = normalize_volume
+        days = pd.bdate_range("2026-03-05 09:30", periods=6, tz="America/New_York")
+        self.bars = pd.DataFrame([
+            (symbol, (day + pd.Timedelta(minutes=minute)).tz_convert("UTC"),
+             np.exp(i * sign + minute))
+            for i, day in enumerate(days)
+            for symbol, sign in [("A", 1), ("B", -1)] for minute in (0, 5)
+        ], columns=["symbol", "bar_start", "volume"])
+
+    def test_slots_dst_and_input_order(self):
+        bars = self.bars.iloc[::-1].copy()
+        bars.index = [0] * len(bars)
+        result = self.normalize(bars, 2)
+        self.assertTrue(result.index.equals(bars.index))
+        np.testing.assert_allclose(result.vol_log, np.log(bars.volume))
+        np.testing.assert_allclose(result.vol_z.iloc[:4], np.array([-1, -1, 1, 1])*3/math.sqrt(2))
+        self.assertTrue(result.vol_z.iloc[-8:].isna().all())
+
+    def test_all_policies(self):
+        bars = self.bars.iloc[::4].drop(columns="symbol")
+        for center in (False, True):
+            for policy in ("nan", "backfill", "expanding"):
+                result = self.normalize(bars, 3, warmup=policy, center=center)
+                expected = zscore(np.log(bars.volume), 3, warmup=policy, center=center)
+                np.testing.assert_allclose(result.vol_z, expected)
+
+    def test_invalid_volume_and_times(self):
+        bars = self.bars.iloc[::4].copy()
+        bars.iloc[1, 2] = 0
+        result = self.normalize(bars, 2)
+        self.assertTrue(np.isnan(result.vol_log.iloc[1]))
+        self.assertEqual(result.vol_z.notna().tolist(), [False]*4 + [True]*2)
+        for bad in (bars.assign(volume=-1), pd.concat([bars, bars]),
+                    bars.assign(bar_start=bars.bar_start.dt.tz_localize(None))):
+            with self.assertRaises(ValueError):
+                self.normalize(bad, 2)
+
+
+class RogersSatchellTests(unittest.TestCase):
+    def test_round_trip_and_directional_bars(self):
+        from tradeplans.analytics import rogers_satchell
+
+        bars = pd.DataFrame(
+            [[100, 110, 100, 100], [100, 110, 100, 110], [110, 110, 100, 100],
+             [100, 100, 100, 100], [100, 110, 90, 100], [100, 110, 90, np.nan]],
+            columns=["open", "high", "low", "close"], index=[1, 1, 2, 3, 4, 5],
+        )
+        expected = pd.Series([math.log(1.1)**2, 0, 0, 0,
+                              math.log(1.1)**2 + math.log(.9)**2, np.nan],
+                             index=bars.index, name="rs_var")
+        pd.testing.assert_series_equal(rogers_satchell(bars), expected)
+        pd.testing.assert_series_equal(rogers_satchell(bars * 10), expected)
+
+    def test_invalid_candles(self):
+        from tradeplans.analytics import rogers_satchell
+
+        bar = pd.DataFrame([dict(open=10, high=12, low=8, close=11)])
+        for bad in (bar.assign(high=10), bar.assign(low=0), bar.assign(close=np.inf),
+                    bar.assign(open=7), bar.drop(columns="low")):
+            with self.assertRaises(ValueError):
+                rogers_satchell(bad)
+
+
+class PeriodVolumeTests(unittest.TestCase):
+    def test_daily_dates_and_instants(self):
+        from tradeplans.analytics import normalize_volume
+
+        days = pd.to_datetime(["2026-03-02", "2026-03-03", "2026-03-09",
+                               "2026-03-10", "2026-03-16", "2026-03-17"])
+        instants = (days + pd.Timedelta(hours=21)).tz_localize("America/New_York")
+        for times in (days.date, instants.tz_convert("UTC")):
+            bars = pd.DataFrame(dict(bar_start=times, volume=np.exp([1, 7, 2, 6, 3, 5])))
+            z = normalize_volume(bars, 2, period="daily").vol_z
+            self.assertTrue(z.iloc[:4].isna().all())
+            np.testing.assert_allclose(z.iloc[4:], np.array([3, -3])/math.sqrt(2))
+
+    def test_long_periods_use_every_observation_per_symbol(self):
+        from tradeplans.analytics import normalize_volume
+
+        dates = pd.to_datetime(["2026-01-02", "2026-01-08", "2026-01-16"])
+        bars = pd.DataFrame(dict(symbol=["A", "B"]*3, bar_start=dates.repeat(2),
+                                 volume=np.exp([1, 8, 2, 7, 3, 6]))).iloc[::-1]
+        for period in ("weekly", "monthly", "quarterly", "yearly", "none"):
+            out = normalize_volume(bars, 2, period=period)
+            np.testing.assert_allclose(out.vol_z.iloc[:2], np.array([-3, 3])/math.sqrt(2))
+            self.assertTrue(out.vol_z.iloc[2:].isna().all())
+            self.assertTrue(out.index.equals(bars.index))
+        with self.assertRaises(ValueError):
+            normalize_volume(bars, 2, period="typo")
+
+
+class CorrectedScoreTests(unittest.TestCase):
+    def test_reference_slices(self):
+        x = pd.Series([1., 4., 4., 7., 2., 8., 9.], index=[0, 0, 1, 2, 3, 4, 5])
+        for width, center, policy, omit, correction in itertools.product(
+                (2, 4, 5, 9), (True, False), ("nan", "expanding", "backfill"),
+                (True, False), ("sample", "c4")):
+            with self.subTest(options=(width, center, policy, omit, correction)):
+                expected = []
+                for i, value in enumerate(x):
+                    left = i - (width // 2 if center else width)
+                    if policy == "backfill":
+                        left = max(0, min(left, len(x) - width))
+                    indices = [j for j in range(len(x)) if left <= j < left + width]
+                    full = len(indices) == width
+                    sample = [x.iloc[j] for j in indices if not omit or j != i]
+                    n = len(sample)
+                    score = np.nan
+                    if (full or policy == "expanding") and n >= 2 and max(sample) > min(sample):
+                        score = (value - np.mean(sample)) / np.std(sample, ddof=1)
+                        if correction == "c4":
+                            score *= math.sqrt(2/(n-1))*math.gamma(n/2)/math.gamma((n-1)/2)
+                    expected.append(score)
+                actual = zscore(x, width, center=center, warmup=policy,
+                                exclude_current=omit, correction=correction)
+                np.testing.assert_allclose(actual, expected, atol=1e-12)
+
+    def test_factor_causality_and_validation(self):
+        x = pd.Series(range(15))
+        corrected = zscore(x, 5, correction="c4", exclude_current=True)
+        self.assertAlmostEqual(corrected.iloc[5]/zscore(x, 5).iloc[5], .9399856, places=6)
+        pd.testing.assert_series_equal(corrected[:9], zscore(x[:9], 5, correction="c4"))
+        with self.assertRaises(ValueError):
+            zscore(x, 5, correction="unknown")
+        with self.assertRaises(TypeError):
+            zscore(x, 5, exclude_current=1)
+
+    def test_omitted_extreme_missing_and_flat(self):
+        for sample in ([1., 2., 1e12, 3., 4.], [1., 1., 9., 1., 1.],
+                       [1., np.nan, 9., 3., 4.], [1., 2., np.nan, 3., 4.]):
+            result = zscore(pd.Series(sample), 5, center=True, exclude_current=True)
+            if sample[2] == 1e12:
+                np.testing.assert_allclose(result.iloc[2], (1e12-2.5)/math.sqrt(5/3))
+            else:
+                self.assertTrue(result.isna().all())
+
+    def test_grouped_volume(self):
+        from tradeplans.analytics import normalize_volume
+
+        days = pd.date_range("2026-01-05", periods=8, freq="7D")
+        data = pd.DataFrame(dict(bar_start=days.repeat(2), symbol=["A", "B"]*8,
+                                 volume=range(1, 17)))
+        options = dict(center=True, exclude_current=True, warmup="expanding", correction="c4")
+        result = normalize_volume(data, 5, period="daily", **options)
+        for symbol in ("A", "B"):
+            subset = data.symbol == symbol
+            expected = zscore(np.log(data.volume[subset]), 5, **options)
+            np.testing.assert_allclose(result.vol_z[subset], expected)

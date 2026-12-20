@@ -116,3 +116,106 @@ rows around the current row. Use 61 for 30 on each side. Only expanding
 can score a series shorter than the requested width. Missing observations
 inside a reference window, fewer than two rows or zero variance yield NaN.
 Backfill reuses parameters at the boundaries and never copies scores.
+
+### Intraday volume
+
+```python
+bars[["vol_log", "vol_z"]] = analytics.normalize_volume(
+    bars, window=60, timezone="America/New_York", center=False, warmup="nan"
+)
+```
+
+Pass one frequency at a time. Use timezone-aware bar_start values, volume
+in consistent units and a symbol column for multiple instruments. Each 09:30
+bar is compared with preceding 09:30 bars for that symbol across sessions,
+even across daylight saving changes. The transform applies natural log to
+volume before using the same zscore policies above. Missing sessions are
+skipped. Explicit missing or zero volumes invalidate their log and any
+reference window containing it. Negative volumes raise an error.
+The output retains the input index and order. No price data is required.
+
+### Candle breakout labels
+
+```python
+for labeler in (analytics.trend_higher_high, analytics.trend_lower_low):
+    labels = labeler(bars, window=12)
+    bars[labels.columns] = labels
+```
+
+Each candle compares with the preceding 12 bars of its own symbol.
+For a prior highest high of 110, a high of 112 and close of 110 give
+has_new_high=True and closed_new_high=False. A close above 110 confirms
+the breakout. The low flags use strict comparisons below the prior lowest
+low. An outside bar can break both levels. OHLC cannot establish which
+break occurred first. Close flags become available at candle completion.
+
+Use window=1 for consecutive candle comparisons. Windows span sessions.
+Order comes from bar_start, datetime, a DatetimeIndex or finally row order.
+The output preserves input order and index. Nullable booleans distinguish
+incomplete reference windows and missing measurements from False.
+
+### Rogers–Satchell variance
+
+For equal-duration candles from one instrument in time order:
+
+```python
+rs = analytics.rogers_satchell(bars)
+variance = rs.rolling(20).mean()
+volatility = variance ** 0.5
+rs_z = analytics.zscore(rs, window=60)
+```
+
+Each contribution is ln(H/O) ln(H/C) + ln(L/O) ln(L/C). It excludes
+inter-bar gaps. A candle opening at its low and closing at its high
+contributes zero. With the same range, a return to the opening low
+contributes ln(H/L) squared. Neither observation reveals the entire path.
+Standardize contributions directly to retain zero values. A rolling mean
+estimates per-bar variance and its square root gives unannualized volatility.
+
+### Selecting the volume baseline
+
+Pass one frequency per call. The period registry controls grouping only.
+It does not aggregate candles or infer frequency from irregular timestamps.
+
+| period | Reference group within each symbol |
+| --- | --- |
+| intraday (default) | Same exchange-local clock time |
+| daily | Same exchange-local weekday |
+| weekly, monthly, quarterly, yearly, none | All observations in chronological order |
+
+```python
+daily_scores = analytics.normalize_volume(daily, window=12, period="daily")
+weekly_scores = analytics.normalize_volume(weekly, window=12, period="weekly")
+```
+
+A Monday uses the preceding 12 observed Mondays. A holiday consumes no
+slot. Weekly windows count 12 weekly bars even when holidays shift dates.
+Use period="none" to disable seasonal grouping at any frequency.
+Intraday timestamps must be timezone-aware. For daily data, use naive
+session dates or aware instants falling on the intended exchange date.
+If UTC midnight encodes a date label, strip the timezone without conversion
+before calling to avoid moving the label to the previous New York day.
+
+### Finite-sample SD and leave-one-out scoring
+
+```python
+options = dict(correction="c4", exclude_current=True)
+z = analytics.zscore(r, window=61, center=True, warmup="expanding", **options)
+volume = analytics.normalize_volume(bars, 60, period="intraday", **options)
+```
+
+Both APIs default to correction="sample" and exclude_current=False.
+Exclusion removes the scored position after choosing the reference window.
+It preserves equal-valued neighbors. A full centered window of 61 uses
+60 neighbors. A trailing window already excludes the target, except for
+retrospective backfill rows. Backfill chooses the nearest full window and
+then removes the target if present. Each such fit can therefore differ.
+Fewer than two remaining observations, missing data or zero spread yield NaN.
+Centering and backfill can still use future data.
+
+For n remaining observations, c4(n) = sqrt(2/(n−1)) Γ(n/2)/Γ((n−1)/2).
+The adjusted SD is sample SD divided by c4(n), so scores multiply by c4(n).
+This corrects SD bias under independent Gaussian sampling. It does not
+guarantee calibrated tails for empirical returns, volumes or variance
+features. See Sinclair, Volatility Trading (2008), chapter 2, adapting
+the factor to the sample variance denominator n−1.

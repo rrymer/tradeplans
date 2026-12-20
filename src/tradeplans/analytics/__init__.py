@@ -1,5 +1,6 @@
 """Public time-series transformations."""
 
-from .normalization import returns, zscore
+from .normalization import normalize_volume, returns, rogers_satchell, zscore
+from .trend_labels import trend_higher_high, trend_lower_low
 
-__all__ = ["returns", "zscore"]
+__all__ = ["normalize_volume", "returns", "rogers_satchell", "trend_higher_high", "trend_lower_low", "zscore"]
