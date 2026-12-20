@@ -127,15 +127,13 @@ def install_strategy(*, strategy_yaml=None, file_path=None):
         return _result(registry.current(key))
 
 
-def _launch(key, submit, resume=None, *, passive=False):
+def _launch(key, submit, resume=None):
+    if submit is not True:
+        return Result("INVALID_STATE", "Live execution requires explicit submit=True")
     with _lock(key):
         row = registry.current(key)
         if not row:
             return _result(None)
-        if type(submit) is not bool:
-            return _result(row, "INVALID_STATE", "submit must be a boolean")
-        if type(passive) is not bool or (passive and (submit or resume is not None)):
-            return _result(row, "INVALID_STATE", "Passive monitoring requires a new instance without submit")
         if pool.enabled():
             name = row["service_name"]
             states = pool.inventory()
@@ -152,7 +150,7 @@ def _launch(key, submit, resume=None, *, passive=False):
             return _result(row, "INVALID_STATE")
         if resume is not None:
             prior = registry.instance(resume)
-            if (not submit or not prior["submit"] or prior["installed_at"] != row["installed_at"]
+            if (prior["submit"] != 1 or prior["installed_at"] != row["installed_at"]
                     or prior["definition_hash"] != row["definition_hash"]):
                 return _result(prior, "INVALID_STATE", "Resume requires the original installation and explicit submit")
             if registry.exposed(key, excluding=resume):
@@ -161,11 +159,11 @@ def _launch(key, submit, resume=None, *, passive=False):
             journal = next((i for i in instances.list_instances() if i.instance_id == resume), None)
             if not journal or journal.status != "Unfinished" or journal.definition_hash != row["definition_hash"]:
                 return _result(row, "INVALID_STATE", "Check journal and reconcile before resuming")
-        elif not passive and registry.exposed(key):
+        elif registry.exposed(key):
             return _result(row, "INVALID_STATE", "Outstanding ownership or unresolved order")
         if sha256(Path(row["file_path"]).read_bytes()).hexdigest() != row["definition_hash"]:
             return _result(row, "INVALID_DEFINITION", "Installed YAML changed")
-        row = registry.prepare(row, submit, resume is not None, passive=passive)
+        row = registry.prepare(row, submit, resume is not None)
         failure = "START_FAILED"
         detail = "Service start interrupted"
         stage = "Service start"
@@ -207,10 +205,8 @@ def _launch(key, submit, resume=None, *, passive=False):
 
 
 @_boundary
-def start_strategy(strategy_id, submit=False, *, passive=False):
-    if type(passive) is not bool or type(submit) is not bool or passive == submit:
-        return Result("INVALID_STATE", "Specify exactly one of passive=True or submit=True")
-    return _launch(strategy_id, submit, passive=passive)
+def start_strategy(strategy_id, submit=False):
+    return _launch(strategy_id, submit)
 
 
 @_boundary

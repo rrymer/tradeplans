@@ -132,12 +132,9 @@ Removing an inactive registration releases the slot and retains historical
 rows. Provisioning, repair and deprovisioning share the allocation lock.
 A missing assigned slot remains reserved for repair. No new schema is needed.
 
-## Passive strategy monitoring (version 8)
+## Service history (version 8)
 
-Migration 008 adds `passive` and `last_observation` to `strategy_service`.
-Existing records default to `passive=0` with no observation. A passive row
-requires both `submit=0` and `resuming=0`. Only a current, running passive
-instance can publish an observation. The worker replaces a single JSON
-snapshot on each poll and uses its own `observed_at` timestamp so updates
-do not race with the lifecycle transition check on `updated_at`.
-No execution journal or position ownership records are created by monitoring.
+Migration 008 is retained for compatibility with existing databases. Its
+`passive` and `last_observation` columns are unused by the current service
+manager and omitted from status results. Historical instances with `submit=0`
+cannot be resumed. Existing version 8 databases require no reset or migration.

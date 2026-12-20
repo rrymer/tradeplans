@@ -67,10 +67,8 @@ profiles and ports for separate environments.
 ```sh
 uv run tradeplans strategy install example.yaml
 uv run tradeplans strategy list
-uv run tradeplans strategy start example --passive
 uv run tradeplans strategy status example
 uv run tradeplans strategy instances example
-uv run tradeplans strategy stop <full-instance-id>
 uv run tradeplans strategy remove example
 ```
 
@@ -170,36 +168,15 @@ Other existing files still block MCP writes.
 
 ### Execution and MCP
 
-For passive monitoring, use the installed strategy's exact ID.
-
-```powershell
-tradeplans strategy start example --passive
-tradeplans strategy status example
-```
-
-MCP accepts `start_strategy(strategy_id="example", passive=true)` without
-`--allow-live`. Passive workers use authenticated Schwab reads and evaluate the
-entry step every five seconds, like `monitor plan`. Position conditions reflect
-account holdings. A matching rule reports its proposed actions and destination.
-It never advances the step, executes actions, submits or cancels orders, simulates
-fills, or changes ownership. The same read-only preview limitations apply, including
-equity-only support for `positions.*` quantity and flatness checks.
-
-Inspect `last_observation` through status, `get_strategy` or `get_instance`.
-It is null until the first successful poll. The latest observation includes a UTC
-timestamp, step, trigger flag, action and possible next step. It remains available
-after stopping. Stop by full instance ID and start a new monitor to run again.
-Passive and submit are mutually exclusive. A passive instance cannot become live.
-
-Managed starts require exactly one of `--passive` or `--submit`. MCP requires
-exactly one of `passive=true` or `submit=true`. Omitting both rejects the
-request before an instance is created. For foreground simulation, use
+Managed workers only run live. Start and resume both require explicit
+authorization on every invocation. For foreground simulation, use
 `tradeplans strategy run example.yaml --dry-run`.
+
 Only `strategy start <strategy-id> --submit` allows live orders on a fresh run.
 Use `strategy resume <full-instance-id> --submit` for a resumable live journal.
-A cooperative stop leaves broker orders and positions intact. Reconcile
+Use `strategy stop <full-instance-id>` to stop the worker. This leaves broker orders and positions intact. Reconcile
 unresolved orders before resuming. Outstanding ownership or unresolved orders
-block removal and fresh trading starts. A stopped strategy can still be monitored passively. The manager never automatically restarts a plan.
+block removal and fresh trading starts. The manager never automatically restarts a plan.
 
 ```sh
 uv run --locked --extra mcp python -m tradeplans.mcp.server --port 8000
@@ -211,8 +188,8 @@ when every local caller is trusted to trade. Each live start or resume also
 requires the literal boolean `submit=true`. No tool accepts an environment override.
 
 Read with `list_strategies`, `get_strategy`, `list_instances`, and `get_instance`.
-Use `install_strategy(strategy_yaml)`, `start_strategy(strategy_id, passive=true)`,
-`stop_strategy(instance_id)`, `resume_strategy(instance_id)`, and
+Use `install_strategy(strategy_yaml)`, `start_strategy(strategy_id, submit=true)`,
+`stop_strategy(instance_id)`, `resume_strategy(instance_id, submit=true)`, and
 `remove_strategy(strategy_id)`. A result includes code, message, environment,
 and records. Check code even on a successful MCP transport response. OK on
 start means the worker initialized and its PID and creation time were verified.
@@ -221,9 +198,7 @@ Inspect status after TIMEOUT or failure before attempting another command.
 ### Journal and recovery tools
 
 Use the full execution instance ID for recovery. A strategy ID or a unique
-prefix will fail. These tools use the server's configured database. Passive
-monitors have no execution journal. Check their latest observation with
-`get_instance`.
+prefix will fail. These tools use the server's configured database.
 
 | MCP tool | Behavior |
 | --- | --- |

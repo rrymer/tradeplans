@@ -31,36 +31,18 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
         async with Client(server) as client:
             for tool, key in (("start_strategy", "strategy_id"), ("resume_strategy", "instance_id")):
                 with patch.object(services, tool, return_value=services.Result("OK")) as method:
-                    for args in ({}, {key: "abc", "submit": "yes"}, {key: "abc", "submit": 1}):
-                        self.assertTrue((await client.call_tool(tool, args)).is_error)
-                    reply = await client.call_tool(tool, {key: "abc", "submit": True})
+                    request = {key: "abc", "submit": True}
+                    reply = await client.call_tool(tool, request)
                     self.assertEqual(reply.structured_content["code"], "PERMISSION_DENIED")
-                    method.assert_not_called()
-                    reply = await client.call_tool(tool, {key: "abc"})
-                    if tool == "start_strategy":
+                    with patch("tradeplans.mcp.server._allow_live", True):
+                        for args in ({"submit": True}, {key: "abc"}, dict(request, submit="true"),
+                                     dict(request, submit=1), dict(request, passive=True)):
+                            self.assertTrue((await client.call_tool(tool, args)).is_error, args)
+                        reply = await client.call_tool(tool, dict(request, submit=False))
                         self.assertEqual(reply.structured_content["code"], "INVALID_STATE")
                         method.assert_not_called()
-                        with patch("tradeplans.mcp.server._allow_live", True):
-                            await client.call_tool(tool, {key: "abc", "submit": True})
-                        method.assert_called_once_with("abc", True, passive=False)
-                    else:
-                        method.assert_called_once_with("abc", False)
-
-    async def test_passive_observation_requires_no_live_gate_and_excludes_submit(self):
-        from mcp import Client
-        from tradeplans.mcp.server import server
-        from tradeplans import services
-
-        async with Client(server) as client:
-            with patch.object(services, "start_strategy", return_value=services.Result("OK")) as start:
-                args = {"strategy_id": "abc", "passive": True}
-                result = await client.call_tool("start_strategy", args)
-                self.assertEqual(result.structured_content["code"], "OK")
-                conflict = await client.call_tool("start_strategy", dict(args, submit=True))
-                self.assertEqual(conflict.structured_content["code"], "INVALID_STATE")
-                invalid = await client.call_tool("start_strategy", dict(args, passive="yes"))
-                self.assertTrue(invalid.is_error)
-                start.assert_called_once_with("abc", False, passive=True)
+                        await client.call_tool(tool, request)
+                        method.assert_called_once_with("abc", True)
 
 
 @unittest.skipUnless(find_spec("mcp"), "install the mcp extra to run MCP tests")

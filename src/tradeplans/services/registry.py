@@ -2,7 +2,6 @@
 from contextlib import closing
 from datetime import datetime, timezone
 from uuid import uuid4
-import json
 
 from tradeplans.store.database import connect
 
@@ -13,21 +12,11 @@ def now():
 
 def rows(where="current=1", args=()):
     with closing(connect()) as db:
-        records = [dict(r) for r in db.execute(
-            f"SELECT * FROM strategy_service WHERE {where} ORDER BY updated_at DESC", args)]
-    for row in records:
-        if row["last_observation"] is not None:
-            row["last_observation"] = json.loads(row["last_observation"])
-    return records
-
-
-def observe(instance_id, observation):
-    """Keep the latest preview without invalidating concurrent lifecycle transitions."""
-    payload = json.dumps(dict(observation, observed_at=now()), allow_nan=False)
-    with closing(connect()) as db, db:
-        db.execute("""UPDATE strategy_service SET last_observation=?
-                      WHERE instance_id=? AND current=1 AND passive=1 AND state='RUNNING'""",
-                   (payload, instance_id))
+        return [dict(r) for r in db.execute(
+            f"""SELECT service_id,strategy_id,file_path,definition_hash,service_name,current,
+                       instance_id,submit,resuming,state,pid,process_started_at,installed_at,
+                       updated_at,exit_detail
+                FROM strategy_service WHERE {where} ORDER BY updated_at DESC""", args)]
 
 
 def current(strategy_id):
@@ -60,7 +49,9 @@ def transition(row, state, **fields):
         return result.rowcount == 1
 
 
-def prepare(row, submit, resume, *, passive=False):
+def prepare(row, submit, resume):
+    if submit is not True or (resume and row["submit"] != 1):
+        raise ValueError("Live execution requires explicit submit")
     with closing(connect()) as db, db:
         if resume:
             db.execute("UPDATE strategy_service SET current=0 WHERE strategy_id=? AND current=1",
@@ -72,10 +63,10 @@ def prepare(row, submit, resume, *, passive=False):
             db.execute("UPDATE strategy_service SET current=0 WHERE service_id=?", (row["service_id"],))
             db.execute("""INSERT INTO strategy_service
                 (service_id,strategy_id,file_path,definition_hash,service_name,current,
-                 instance_id,submit,passive,state,installed_at,updated_at)
-                VALUES (?,?,?,?,?,1,?,?,?,'STARTING',?,?)""",
+                 instance_id,submit,state,installed_at,updated_at)
+                VALUES (?,?,?,?,?,1,?,?,'STARTING',?,?)""",
                        (str(uuid4()), row["strategy_id"], row["file_path"], row["definition_hash"],
-                        row["service_name"], str(uuid4()), submit, passive, row["installed_at"], now()))
+                        row["service_name"], str(uuid4()), submit, row["installed_at"], now()))
     return current(row["strategy_id"])
 
 

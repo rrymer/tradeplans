@@ -1,9 +1,6 @@
 """One service invocation consumes exactly one explicit start request."""
 from contextlib import contextmanager
-from dataclasses import asdict
-from hashlib import sha256
 import os
-from pathlib import Path
 import time
 
 from tradeplans.execution.live import running_live
@@ -14,38 +11,15 @@ from . import native, registry
 def _session(row, stopping):
     instance = row["instance_id"]
     digest = row["definition_hash"]
-    if (row["passive"], row["submit"]) not in ((1, 0), (0, 1)):
-        raise ValueError("Worker requires exactly one of passive or submit")
-    if row["passive"] and row["resuming"]:
-        raise ValueError("Passive monitoring cannot resume")
-    if row["submit"]:
-        resume = bool(row["resuming"])
-        with running_live(row["file_path"], submit=True, resume=instance if resume else None,
-                          new_instance_id=None if resume else instance, expected_hash=digest,
-                          shutdown_requested=stopping) as session:
-            yield session.update
-            if stopping():
-                session.record_shutdown()
-    else:
-        source = Path(row["file_path"]).read_bytes()
-        if sha256(source).hexdigest() != digest:
-            raise ValueError("Installed definition changed")
-        from tradeplans.brokers.schwab.contracts import resolve_option
-        from tradeplans.monitoring.strategy import observe_step, schwab_snapshot
-        from tradeplans.strategy.loader import YamlDocumentLoader
-        from tradeplans.strategy.resolver import ContractResolver
-
-        plan = YamlDocumentLoader(resolver=ContractResolver(resolve_option)).load(
-            source.decode("utf-8-sig")
-        )
-
-        def preview():
-            context = schwab_snapshot(plan, read_account_positions=True)
-            observation = observe_step(plan, context)
-            registry.observe(instance, asdict(observation))
-            return False
-
-        yield preview
+    if row["submit"] != 1:
+        raise ValueError("Worker requires explicit submit")
+    resume = bool(row["resuming"])
+    with running_live(row["file_path"], submit=True, resume=instance if resume else None,
+                      new_instance_id=None if resume else instance, expected_hash=digest,
+                      shutdown_requested=stopping) as session:
+        yield session.update
+        if stopping():
+            session.record_shutdown()
 
 
 def execute(name, stop, *, operator_sid=None):

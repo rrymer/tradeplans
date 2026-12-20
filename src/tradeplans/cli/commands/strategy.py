@@ -296,7 +296,7 @@ def run(args: argparse.Namespace) -> int:
                            if args.strategy_id else services.list_strategies()),
         "instances": lambda: services.list_instances(args.strategy_id),
         "instance": lambda: services.get_instance(args.instance_id),
-        "start": lambda: services.start_strategy(args.strategy_id, args.submit, passive=args.passive),
+        "start": lambda: services.start_strategy(args.strategy_id, args.submit),
         "resume": lambda: services.resume_strategy(args.instance_id, args.submit),
         "stop": lambda: services.stop_strategy(args.instance_id),
         "remove": lambda: services.remove_strategy(args.strategy_id),

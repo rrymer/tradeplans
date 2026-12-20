@@ -3,13 +3,24 @@ import argparse
 from typing import Annotated
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from tradeplans import services
 from tradeplans.services import Result
 
-server = MCPServer("TradePlans", instructions=(
+
+class TradePlansServer(MCPServer):
+    async def call_tool(self, name, arguments, context=None):
+        # Reject stale launch flags before the SDK can silently discard extra arguments.
+        targets = {"start_strategy": "strategy_id", "resume_strategy": "instance_id"}
+        if name in targets and arguments.keys() - {targets[name], "submit"}:
+            raise ToolError("Unexpected execution arguments")
+        return await super().call_tool(name, arguments, context)
+
+
+server = TradePlansServer("TradePlans", instructions=(
     "Discovery and execution require separate user requests. Never infer a target, "
     "even after a unique lookup. Only mutate an existing strategy or instance when "
     "the user supplies its exact ID in the current command. Require explicit live "
@@ -76,23 +87,21 @@ def install_strategy(strategy_yaml: str) -> Result:
 
 
 @server.tool(annotations=_write)
-def start_strategy(strategy_id: str, submit: StrictFlag = False, passive: StrictFlag = False) -> Result:
-    """Start by exact user-supplied ID. Choose exactly one mode.
-
-    passive=true monitors live quotes and account holdings without taking actions.
-    submit=true permits real orders. These flags are mutually exclusive.
-    """
-    if passive == submit:
-        return Result("INVALID_STATE", "Specify exactly one of passive=true or submit=true")
-    if submit and not _allow_live:
+def start_strategy(strategy_id: str, submit: StrictFlag) -> Result:
+    """Start live execution by exact user-supplied ID. Requires explicit submit=true."""
+    if submit is not True:
+        return Result("INVALID_STATE", "Live execution requires submit=true")
+    if not _allow_live:
         return Result("PERMISSION_DENIED", "Live execution disabled")
-    return services.start_strategy(strategy_id, submit, passive=passive)
+    return services.start_strategy(strategy_id, submit)
 
 
 @server.tool(annotations=_write)
-def resume_strategy(instance_id: str, submit: StrictFlag = False) -> Result:
+def resume_strategy(instance_id: str, submit: StrictFlag) -> Result:
     """Resume a live journal by user-supplied exact ID. Requires explicit submit=true."""
-    if submit and not _allow_live:
+    if submit is not True:
+        return Result("INVALID_STATE", "Live execution requires submit=true")
+    if not _allow_live:
         return Result("PERMISSION_DENIED", "Live execution disabled")
     return services.resume_strategy(instance_id, submit)
 

@@ -39,7 +39,7 @@ class PoolTests(unittest.TestCase):
     def test_stopped_remains_dedicated_and_removal_releases(self):
         row = self.install().records[0]
         self.assertEqual(row["service_name"], self.one)
-        instance = registry.prepare(row, False, False)
+        instance = registry.prepare(row, True, False)
         registry.transition(instance, "STOPPED")
         self.assertEqual(self.install("other").code, "NO_AVAILABLE_SERVICES")
         self.assertFalse((self.root / "strategies/other.yaml").exists())
@@ -69,7 +69,7 @@ class PoolTests(unittest.TestCase):
         del self.states[self.one]
         self.assertEqual(pool.select("provision", 1), [pool.prefix() + "0003"])
         self.assertEqual(pool.select("repair", None), [self.one, self.two])
-        self.assertEqual(services.start_strategy("example", passive=True).code, "INVALID_STATE")
+        self.assertEqual(services.start_strategy("example", submit=True).code, "INVALID_STATE")
         self.assertEqual(services.remove_strategy("example").code, "INVALID_STATE")
         with self.assertRaises(ValueError):
             pool.select("provision", 0)
@@ -88,7 +88,7 @@ class PoolTests(unittest.TestCase):
         import threading
         from unittest.mock import MagicMock
         from tradeplans.services import worker
-        row = registry.prepare(self.install().records[0], False, False)
+        row = registry.prepare(self.install().records[0], True, False)
         adapter = MagicMock()
         adapter.grant_process_query.side_effect = PermissionError("private")
         with (patch.dict(sys.modules, {"tradeplans.services.windows": adapter}),
