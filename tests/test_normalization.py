@@ -268,3 +268,62 @@ class PeriodVolumeTests(unittest.TestCase):
             self.assertTrue(out.index.equals(bars.index))
         with self.assertRaises(ValueError):
             normalize_volume(bars, 2, period="typo")
+
+
+class CorrectedScoreTests(unittest.TestCase):
+    def test_reference_slices(self):
+        x = pd.Series([1., 4., 4., 7., 2., 8., 9.], index=[0, 0, 1, 2, 3, 4, 5])
+        for width, center, policy, omit, correction in itertools.product(
+                (2, 4, 5, 9), (True, False), ("nan", "expanding", "backfill"),
+                (True, False), ("sample", "c4")):
+            with self.subTest(options=(width, center, policy, omit, correction)):
+                expected = []
+                for i, value in enumerate(x):
+                    left = i - (width // 2 if center else width)
+                    if policy == "backfill":
+                        left = max(0, min(left, len(x) - width))
+                    indices = [j for j in range(len(x)) if left <= j < left + width]
+                    full = len(indices) == width
+                    sample = [x.iloc[j] for j in indices if not omit or j != i]
+                    n = len(sample)
+                    score = np.nan
+                    if (full or policy == "expanding") and n >= 2 and max(sample) > min(sample):
+                        score = (value - np.mean(sample)) / np.std(sample, ddof=1)
+                        if correction == "c4":
+                            score *= math.sqrt(2/(n-1))*math.gamma(n/2)/math.gamma((n-1)/2)
+                    expected.append(score)
+                actual = zscore(x, width, center=center, warmup=policy,
+                                exclude_current=omit, correction=correction)
+                np.testing.assert_allclose(actual, expected, atol=1e-12)
+
+    def test_factor_causality_and_validation(self):
+        x = pd.Series(range(15))
+        corrected = zscore(x, 5, correction="c4", exclude_current=True)
+        self.assertAlmostEqual(corrected.iloc[5]/zscore(x, 5).iloc[5], .9399856, places=6)
+        pd.testing.assert_series_equal(corrected[:9], zscore(x[:9], 5, correction="c4"))
+        with self.assertRaises(ValueError):
+            zscore(x, 5, correction="unknown")
+        with self.assertRaises(TypeError):
+            zscore(x, 5, exclude_current=1)
+
+    def test_omitted_extreme_missing_and_flat(self):
+        for sample in ([1., 2., 1e12, 3., 4.], [1., 1., 9., 1., 1.],
+                       [1., np.nan, 9., 3., 4.], [1., 2., np.nan, 3., 4.]):
+            result = zscore(pd.Series(sample), 5, center=True, exclude_current=True)
+            if sample[2] == 1e12:
+                np.testing.assert_allclose(result.iloc[2], (1e12-2.5)/math.sqrt(5/3))
+            else:
+                self.assertTrue(result.isna().all())
+
+    def test_grouped_volume(self):
+        from tradeplans.analytics import normalize_volume
+
+        days = pd.date_range("2026-01-05", periods=8, freq="7D")
+        data = pd.DataFrame(dict(bar_start=days.repeat(2), symbol=["A", "B"]*8,
+                                 volume=range(1, 17)))
+        options = dict(center=True, exclude_current=True, warmup="expanding", correction="c4")
+        result = normalize_volume(data, 5, period="daily", **options)
+        for symbol in ("A", "B"):
+            subset = data.symbol == symbol
+            expected = zscore(np.log(data.volume[subset]), 5, **options)
+            np.testing.assert_allclose(result.vol_z[subset], expected)

@@ -1,5 +1,7 @@
 """Observation-based transformations for ordered, single-instrument data."""
 
+from functools import lru_cache
+from math import exp, lgamma, sqrt
 from numbers import Integral
 
 import numpy as np
@@ -124,8 +126,63 @@ def _centered_zscore(values: pd.Series, window: int, warmup: str) -> pd.Series:
     return (values - mean) / scale
 
 
+@lru_cache(maxsize=4096)
+def _c4(n: int) -> float:
+    """Expected sample SD divided by population SD for independent normal draws."""
+    return sqrt(2 / (n - 1)) * exp(lgamma(n / 2) - lgamma((n - 1) / 2))
+
+
+def _leave_out(values, start, stop, positions):
+    """Score selected positions without including them in their own moments."""
+    x = values.to_numpy()
+    out = np.full(len(positions), np.nan)
+    if not len(positions):
+        return out
+    # Bound temporary matrices. Direct centering avoids catastrophic
+    # cancellation when the omitted observation dominates the variance.
+    width = int((stop - start).max())
+    offsets = np.arange(width)
+    batch = max(1, 500_000 // width)
+    for first in range(0, len(positions), batch):
+        rows = positions[first:first + batch]
+        idx = start[rows, None] + offsets
+        keep = (idx < stop[rows, None]) & (idx != rows[:, None])
+        ref = x[np.minimum(idx, len(x) - 1)]
+        mean = np.mean(ref, axis=1, where=keep)
+        sd = np.std(ref, axis=1, where=keep, ddof=1)
+        valid = (sd > 0) & (np.min(ref, axis=1, where=keep, initial=np.inf)
+                            < np.max(ref, axis=1, where=keep, initial=-np.inf))
+        np.divide(x[rows] - mean, sd, where=valid, out=out[first:first + len(rows)])
+    return out
+
+
+def _adjust_scores(values, scores, window, center, warmup, exclude_current, correction):
+    """Recover the exact positional bounds of each reference window."""
+    i = np.arange(len(values))
+    start = i - (window // 2 if center else window)
+    if warmup == "backfill" and len(values) >= window:
+        start = start.clip(0, len(values) - window)
+    stop = (start + window).clip(max=len(values))
+    start = start.clip(min=0)
+    n = stop - start
+    if exclude_current:
+        omitted = (start <= i) & (i < stop)
+        if warmup != "expanding":
+            omitted &= n == window
+        n = n - omitted
+        scores.iloc[omitted] = np.nan
+        positions = i[omitted & (n >= 2)]
+        scores.iloc[positions] = _leave_out(values, start, stop, positions)
+    if correction == "c4":
+        sizes, inverse = np.unique(n, return_inverse=True)
+        factors = np.array([_c4(int(k)) if k >= 2 else np.nan for k in sizes])
+        scores = scores * factors[inverse]
+    return scores
+
+
 def zscore(values: pd.Series, window: int, *, warmup: str = "nan",
-           center: bool = False) -> pd.Series:
+           center: bool = False, exclude_current: bool = False,
+           correction: str = "sample") -> pd.Series:
     """Score rows against a prior (default) or centered sample window.
 
     With center=True the window includes the scored row, window // 2
@@ -135,6 +192,8 @@ def zscore(values: pd.Series, window: int, *, warmup: str = "nan",
 
     With center=False, "expanding" uses available prior rows during
     warm-up and "backfill" fits the first full window to itself.
+    exclude_current removes the target after selecting the reference bounds.
+    correction="c4" divides sample SD by its Gaussian finite-sample factor.
     All fits require at least two complete observations and positive
     sample variance. Use groupby(...).transform for separate series.
     """
@@ -149,8 +208,22 @@ def zscore(values: pd.Series, window: int, *, warmup: str = "nan",
         raise ValueError("warmup must be nan, backfill or expanding")
     if not isinstance(center, bool):
         raise TypeError("center must be a boolean")
-    if center:
-        return _centered_zscore(values, window, warmup)
+    if not isinstance(exclude_current, bool):
+        raise TypeError("exclude_current must be a boolean")
+    if correction not in ("sample", "c4"):
+        raise ValueError("correction must be sample or c4")
+    if center and exclude_current:
+        scores = pd.Series(np.nan, index=values.index, name=values.name)
+    elif center:
+        scores = _centered_zscore(values, window, warmup)
+    else:
+        scores = _prior_zscore(values, window, warmup)
+    if not exclude_current and correction == "sample":
+        return scores
+    return _adjust_scores(values, scores, window, center, warmup, exclude_current, correction)
+
+
+def _prior_zscore(values, window, warmup):
 
     prior = values.shift(1).rolling(window)
     scale = prior.std(ddof=1)
@@ -194,7 +267,8 @@ _VOLUME_GROUPS = {
 
 def normalize_volume(bars: pd.DataFrame, window: int, *, center: bool = False,
                      warmup: str = "nan", period: str = "intraday",
-                     timezone: str = "America/New_York") -> pd.DataFrame:
+                     timezone: str = "America/New_York", exclude_current: bool = False,
+                     correction: str = "sample") -> pd.DataFrame:
     """Score log volume by symbol and period-specific comparison group.
 
     Intraday bars require aware timestamps. Daily bars group by weekday.
@@ -234,11 +308,13 @@ def normalize_volume(bars: pd.DataFrame, window: int, *, center: bool = False,
     work = work.reset_index(drop=True)
     slots = _VOLUME_GROUPS[period](work["local"])
     groups = "symbol" if slots is None else ["symbol", slots]
+    options = dict(window=window, center=center, warmup=warmup,
+                   exclude_current=exclude_current, correction=correction)
     if work.empty:
-        work["vol_z"] = zscore(work["vol_log"], window, center=center, warmup=warmup)
+        work["vol_z"] = zscore(work["vol_log"], **options)
     else:
         work["vol_z"] = work.groupby(groups, sort=False)["vol_log"].transform(
-            zscore, window=window, center=center, warmup=warmup
+            zscore, **options
         )
     return work[["vol_log", "vol_z"]].set_axis(order).sort_index().set_axis(bars.index)
 

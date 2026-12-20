@@ -195,3 +195,27 @@ Intraday timestamps must be timezone-aware. For daily data, use naive
 session dates or aware instants falling on the intended exchange date.
 If UTC midnight encodes a date label, strip the timezone without conversion
 before calling to avoid moving the label to the previous New York day.
+
+### Finite-sample SD and leave-one-out scoring
+
+```python
+options = dict(correction="c4", exclude_current=True)
+z = analytics.zscore(r, window=61, center=True, warmup="expanding", **options)
+volume = analytics.normalize_volume(bars, 60, period="intraday", **options)
+```
+
+Both APIs default to correction="sample" and exclude_current=False.
+Exclusion removes the scored position after choosing the reference window.
+It preserves equal-valued neighbors. A full centered window of 61 uses
+60 neighbors. A trailing window already excludes the target, except for
+retrospective backfill rows. Backfill chooses the nearest full window and
+then removes the target if present. Each such fit can therefore differ.
+Fewer than two remaining observations, missing data or zero spread yield NaN.
+Centering and backfill can still use future data.
+
+For n remaining observations, c4(n) = sqrt(2/(n−1)) Γ(n/2)/Γ((n−1)/2).
+The adjusted SD is sample SD divided by c4(n), so scores multiply by c4(n).
+This corrects SD bias under independent Gaussian sampling. It does not
+guarantee calibrated tails for empirical returns, volumes or variance
+features. See Sinclair, Volatility Trading (2008), chapter 2, adapting
+the factor to the sample variance denominator n−1.
