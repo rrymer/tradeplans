@@ -51,6 +51,6 @@ def image(payload):
     # A Windows virtual environment's python.exe launcher can create a
     # redirector child, so run the actual interpreter with its pinned packages.
     bootstrap = ("import runpy,site,sys;site.addsitedir(sys.argv.pop(1));"
-                 "runpy.run_module('tradeplans.deploy.service_host',run_name='__main__')")
+                 "runpy.run_module('tradeplans_deploy.runner.service_host',run_name='__main__')")
     return subprocess.list2cmdline([sys._base_executable, "-I", "-S", "-c",
                                    bootstrap, sysconfig.get_path("purelib"), payload])

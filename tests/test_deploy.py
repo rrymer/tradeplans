@@ -10,7 +10,8 @@ from threading import Event
 import unittest
 from unittest.mock import MagicMock, patch
 
-from tradeplans.deploy import cli, config, service_host
+from tradeplans_deploy import cli, process
+from tradeplans_deploy.runner import config, service_host
 
 
 class RunnerConfigTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class RunnerConfigTests(unittest.TestCase):
             self.assertEqual(config.decode(payload), ("S-1-5-21-100", self.root))
         image = config.image(payload)
         self.assertIn("-I -S", image)
-        self.assertIn("tradeplans.deploy.service_host", image)
+        self.assertIn("tradeplans_deploy.runner.service_host", image)
         self.assertTrue(image.endswith(payload))
 
     def test_requires_configured_foreground_runner(self):
@@ -44,17 +45,17 @@ class RunnerConfigTests(unittest.TestCase):
 
     def test_cli_has_only_service_management_commands(self):
         parser = cli.build_parser()
-        args = parser.parse_args(["provision", "--account", "Runner", "--operator", "Manager"])
+        args = parser.parse_args(["runner", "provision", "--account", "Runner", "--operator", "Manager"])
         self.assertEqual((args.account, args.operator, args.manual_start), ("Runner", "Manager", False))
         with redirect_stdout(StringIO()):
             fake = MagicMock()
             fake.manage.return_value = {"state": "RUNNING"}
             with (patch.object(cli.sys, "platform", "win32"),
-                  patch.dict(sys.modules, {"tradeplans.deploy.windows": fake})):
-                self.assertEqual(cli.main(["status"]), 0)
+                  patch.dict(sys.modules, {"tradeplans_deploy.runner.windows": fake})):
+                self.assertEqual(cli.main(["runner", "status"]), 0)
             fake.manage.assert_called_once_with("status", account=None, operator=None, manual_start=False)
         for action in ("start", "stop", "restart", "deprovision"):
-            self.assertEqual(parser.parse_args([action]).command, action)
+            self.assertEqual(parser.parse_args(["runner", action]).command, action)
 
 
 class RunnerProcessTests(unittest.TestCase):
@@ -89,7 +90,7 @@ class RunnerProcessTests(unittest.TestCase):
         }))
         self.console = MagicMock()
         self.console.GenerateConsoleCtrlEvent.return_value = 1
-        self.enterContext(patch.object(service_host, "_console", return_value=MagicMock(
+        self.enterContext(patch.object(process, "_console", return_value=MagicMock(
             **{"__enter__.return_value": self.console}
         )))
 
@@ -123,10 +124,30 @@ class RunnerProcessTests(unittest.TestCase):
 
     def test_shutdown_timeout_closes_the_owned_job(self):
         self.accounting = [1, 1]
-        with patch.object(service_host.time, "monotonic", side_effect=[0, 46]):
+        with patch.object(process.time, "monotonic", side_effect=[0, 46]):
             with self.assertRaises(TimeoutError):
                 service_host.run_runner(self.root, self.stop, MagicMock(side_effect=self.stop.set))
         self.console.GenerateConsoleCtrlEvent.assert_called_once_with(1, 1234)
+        self.job_handle.Close.assert_called_once()
+
+    def test_child_readiness_gates_announcement(self):
+        ready = MagicMock(side_effect=self.stop.set)
+        probe = MagicMock(side_effect=[False, True])
+        order = MagicMock()
+        order.attach_mock(probe, "probe")
+        order.attach_mock(ready, "ready")
+        process.run_process(self.root / "child.exe", [], self.root, self.stop, ready,
+                            probe=probe, environment={"SYSTEMROOT": "example"})
+        self.assertEqual([call[0] for call in order.mock_calls], ["probe", "probe", "ready"])
+        self.assertEqual(self.process.CreateProcess.call_args.args[6], {"SYSTEMROOT": "example"})
+
+    def test_child_readiness_timeout_cleans_up(self):
+        ready = MagicMock()
+        with patch.object(process.time, "monotonic", side_effect=[0, 36]):
+            with self.assertRaisesRegex(TimeoutError, "readiness"):
+                process.run_process(self.root / "child.exe", [], self.root, self.stop, ready,
+                                    probe=lambda: False)
+        ready.assert_not_called()
         self.job_handle.Close.assert_called_once()
 
     def test_failed_assignment_never_resumes_suspended_process(self):

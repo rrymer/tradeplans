@@ -113,7 +113,7 @@ def _stop(name, service):
 
 
 def provision(name, display_name, image_for_owner, *, account, operator=None,
-              manual_start=False, restricted=False):
+              manual_start=False, restricted=False, dependencies=()):
     """Create a stopped service under an explicit user, never LocalSystem."""
     _require_admin()
     if not account:
@@ -145,7 +145,7 @@ def provision(name, display_name, image_for_owner, *, account, operator=None,
     with _handle(scm.OpenSCManager(None, None, access)) as manager:
         with _handle(scm.CreateService(
             manager, name, display_name, rights, scm.SERVICE_WIN32_OWN_PROCESS,
-            start_type, scm.SERVICE_ERROR_NORMAL, image, None, False, None, username, password,
+            start_type, scm.SERVICE_ERROR_NORMAL, image, None, False, list(dependencies) or None, username, password,
         )) as service:
             try:
                 _grant(service, controller)
@@ -153,6 +153,27 @@ def provision(name, display_name, image_for_owner, *, account, operator=None,
                 scm.DeleteService(service)
                 raise
             return _status(name, service)
+
+
+def query_definition(name):
+    """Read SCM configuration, not runtime credentials."""
+    with _handle(scm.OpenSCManager(None, None, scm.SC_MANAGER_CONNECT)) as manager:
+        with _handle(scm.OpenService(manager, name, scm.SERVICE_QUERY_CONFIG)) as service:
+            return scm.QueryServiceConfig(service)
+
+
+def verify_runtime(owner, *, restricted=False):
+    token = security.OpenProcessToken(win32api.GetCurrentProcess(), con.TOKEN_QUERY)
+    try:
+        sid = security.GetTokenInformation(token, security.TokenUser)[0]
+        if restricted:
+            groups = security.GetTokenInformation(token, security.TokenGroups)
+            if any(security.ConvertSidToStringSid(group) == "S-1-5-32-544" for group, _ in groups):
+                raise PermissionError("Service runtime account must not belong to local Administrators")
+        if security.ConvertSidToStringSid(sid) != owner:
+            raise PermissionError("Service runtime account differs from provisioning")
+    finally:
+        token.Close()
 
 
 def manage(name, action, validate_definition):
@@ -199,3 +220,87 @@ def verify_owner(config, owner):
             or config[1] not in (scm.SERVICE_AUTO_START, scm.SERVICE_DEMAND_START)
             or owner != security.ConvertSidToStringSid(account)):
         raise ValueError("Unexpected service type, startup mode or runtime account; inspect manually")
+
+
+def host(name, run, stop, *, ready_after_start=False):
+    """Minimal SCM host. A stop control requests cooperative service shutdown."""
+    import ctypes as c
+    from ctypes.wintypes import DWORD, HANDLE, LPWSTR
+
+    api = c.WinDLL("advapi32", use_last_error=True)
+    main_type = c.WINFUNCTYPE(None, DWORD, c.POINTER(LPWSTR))
+    handler_type = c.WINFUNCTYPE(None, DWORD)
+
+    class Entry(c.Structure):
+        _fields_ = [("name", LPWSTR), ("main", main_type)]
+
+    class Status(c.Structure):
+        _fields_ = [(k, DWORD) for k in ("type", "state", "controls", "error",
+                                        "specific", "progress", "wait")]
+
+    register = api.RegisterServiceCtrlHandlerW
+    register.restype = HANDLE
+    register.argtypes = [LPWSTR, handler_type]
+    api.SetServiceStatus.argtypes = [HANDLE, c.POINTER(Status)]
+    api.StartServiceCtrlDispatcherW.argtypes = [c.POINTER(Entry)]
+    handle = None
+    current_state = 2
+
+    def report(state, error=0):
+        nonlocal current_state
+        status = Status(16, state, 5 if state == 4 else 0, error, 0,
+                        int(state in (2, 3)), 60000 if state in (2, 3) else 0)
+        if not api.SetServiceStatus(handle, c.byref(status)):
+            raise c.WinError(c.get_last_error())
+        current_state = state
+
+    @handler_type
+    def control(code):
+        if code in (1, 5):
+            try:
+                report(3)
+            finally:
+                stop.set()
+        elif code == 4:
+            report(current_state)
+
+    @main_type
+    def service_main(argc, argv):
+        nonlocal handle
+        handle = register(name, control)
+        if not handle:
+            return
+        report(2 if ready_after_start else 4)
+        try:
+            if ready_after_start:
+                run(lambda: report(4) if not stop.is_set() else None)
+            else:
+                run()
+        except Exception:
+            report(1, 1064)
+        else:
+            report(1)
+
+    table = (Entry * 2)(Entry(name, service_main), Entry())
+    if not api.StartServiceCtrlDispatcherW(table):
+        raise c.WinError(c.get_last_error())
+
+def verify_key_acl(path, owner):
+    """Reject a secret file with a broad allow ACL; never open/read its content."""
+    descriptor = security.GetNamedSecurityInfo(
+        str(path), security.SE_FILE_OBJECT,
+        security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION)
+    allowed = {owner, "S-1-5-18", "S-1-5-32-544"}  # runtime user, SYSTEM, Administrators
+    acl = descriptor.GetSecurityDescriptorDacl()
+    file_owner = descriptor.GetSecurityDescriptorOwner()
+    if (acl is None or file_owner is None
+            or security.ConvertSidToStringSid(file_owner) not in allowed):
+        raise PermissionError("Restrict runtime key file ownership and ACL before provisioning")
+    for index in range(acl.GetAceCount()):
+        ace = acl.GetAce(index)
+        # Reject unknown/extended ACE types rather than guessing their meaning.
+        if ace[0][0] == security.ACCESS_DENIED_ACE_TYPE:
+            continue
+        if (ace[0][0] != security.ACCESS_ALLOWED_ACE_TYPE
+                or security.ConvertSidToStringSid(ace[2]) not in allowed):
+            raise PermissionError("Runtime key ACL must allow only the tunnel user, SYSTEM and Administrators")

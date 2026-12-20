@@ -14,9 +14,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from tradeplans import conf
-from tradeplans.cli.main import main
-from tradeplans.cli.parser import build_parser
-from tradeplans.mcp import service_config
+from tradeplans_deploy.cli import main, build_parser
+from tradeplans_deploy.mcp import service_config
 from tradeplans.services import native, pool
 
 
@@ -44,7 +43,7 @@ class ServiceConfigTests(unittest.TestCase):
         self.assertIn(str(conf.CONFIG_PATH), settings.values())
         self.assertIn(str(Path(conf.DB_PATH).resolve()), settings.values())
         image = service_config.image(service_config.service_name(), payload)
-        self.assertIn("tradeplans.mcp.service_host", image)
+        self.assertIn("tradeplans_deploy.mcp.service_host", image)
         self.assertIn("-I -S", image)
         self.assertTrue(image.endswith(payload))
         self.assertNotIn("never-copy", image)
@@ -69,12 +68,12 @@ class ServiceConfigTests(unittest.TestCase):
                                   "--allow-live", "--port", "8766", "--manual-start"])
         self.assertEqual((args.port, args.allow_live, args.manual_start), (8766, True, True))
         for verb in ("status", "start", "stop", "restart", "deprovision"):
-            self.assertEqual(parser.parse_args(["mcp", verb]).mcp_command, verb)
-        from tradeplans.cli.commands import mcp
+            self.assertEqual(parser.parse_args(["mcp", verb]).command, verb)
+        from tradeplans_deploy import cli
         fake = MagicMock()
         fake.manage.return_value = {"state": "RUNNING"}
-        with (patch.object(mcp.sys, "platform", "win32"),
-              patch.dict(sys.modules, {"tradeplans.mcp.windows": fake}),
+        with (patch.object(cli.sys, "platform", "win32"),
+              patch.dict(sys.modules, {"tradeplans_deploy.mcp.windows": fake}),
               patch.object(conf, "ensure_config_file") as ensure,
               redirect_stdout(StringIO()) as output):
             self.assertEqual(main(["mcp", "status"]), 0)
@@ -87,7 +86,7 @@ class ServiceConfigTests(unittest.TestCase):
 @unittest.skipUnless(find_spec("mcp"), "install the mcp extra to run MCP tests")
 class ServiceHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_ready_after_listener_and_cooperative_stop(self):
-        from tradeplans.mcp import server, service_host
+        from tradeplans_deploy.mcp import server, service_host
         stop = Event()
         fake = MagicMock()
         fake.started = False
@@ -118,7 +117,7 @@ class ServiceHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(fake.should_exit)
 
     async def test_startup_failure_never_reports_ready(self):
-        from tradeplans.mcp import server, service_host
+        from tradeplans_deploy.mcp import server, service_host
         fake = MagicMock()
         fake.started = False
 
@@ -139,7 +138,7 @@ class ServiceHTTPTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(sys.platform == "win32", "Windows SCM adapter")
 class WindowsMCPTests(unittest.TestCase):
     def setUp(self):
-        from tradeplans.mcp import windows
+        from tradeplans_deploy.mcp import windows
         from tradeplans import windows_service
         self.w = windows
         self.host = windows_service

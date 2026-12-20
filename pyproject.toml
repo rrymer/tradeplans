@@ -24,7 +24,7 @@ dependencies = [
 [project.scripts]
 schwab = "tradeplans.cli.main:main"
 tradeplans = "tradeplans.cli.main:main"
-tradeplans-deploy = "tradeplans.deploy.cli:main"
+tradeplans-deploy = "tradeplans_deploy.cli:main"
 
 [project.optional-dependencies]
 mcp = [
@@ -33,4 +33,4 @@ mcp = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/tradeplans"]
+packages = ["src/tradeplans", "src/tradeplans_deploy"]

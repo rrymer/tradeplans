@@ -279,21 +279,6 @@ def build_parser() -> argparse.ArgumentParser:
         if verb != "deprovision":
             operation.add_argument("--operator", help="Windows controller account (default current user)")
 
-    mcp = commands.add_parser("mcp", help="Manage the Windows MCP server service")
-    mcp_commands = mcp.add_subparsers(dest="mcp_command", required=True)
-    mcp_provision = mcp_commands.add_parser("provision", help="Register the loopback MCP server")
-    mcp_provision.add_argument("--account", required=True, help="Windows MCP runtime account (existing TradePlans operator)")
-    mcp_provision.add_argument("--operator", help="Service management account (defaults to runtime account)")
-    mcp_provision.add_argument("--port", type=int, default=8000, help="Local HTTP port")
-    mcp_provision.add_argument("--allow-live", action="store_true", help="Allow explicitly authorized live strategy starts and resumes")
-    mcp_provision.add_argument("--manual-start", action="store_true", help="Do not start automatically at Windows boot")
-    for verb, description in (
-        ("status", "Show MCP service state"), ("start", "Start the MCP server"),
-        ("stop", "Stop only the MCP HTTP server"), ("restart", "Restart the MCP server"),
-        ("deprovision", "Delete the stopped MCP service"),
-    ):
-        mcp_commands.add_parser(verb, help=description)
-
     strategy = commands.add_parser("strategy", help="Author and run strategy definitions")
     strategy_commands = strategy.add_subparsers(dest="strategy_command", required=True)
     install = strategy_commands.add_parser("install", help="Register an existing YAML file")

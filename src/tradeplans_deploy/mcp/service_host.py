@@ -4,13 +4,12 @@ import asyncio
 import sys
 from threading import Event
 
-from tradeplans.service_host import _windows
 
 
 async def serve_http(port, allow_live, stop, ready):
     """Report running only after the socket is listening; drain on SCM stop."""
     import uvicorn
-    from tradeplans.mcp import server
+    from tradeplans_deploy.mcp import server
 
     server._allow_live = allow_live
     app = server.server.streamable_http_app(host="127.0.0.1")
@@ -45,7 +44,7 @@ def main():
     if sys.platform != "win32":
         raise RuntimeError("MCP service hosting requires Windows")
     # The SCM bootstrap has selected the environment before package imports.
-    from tradeplans.mcp import service_config
+    from tradeplans_deploy.mcp import service_config
     from tradeplans.services import native
 
     name, payload = sys.argv[1:]
@@ -59,7 +58,8 @@ def main():
             raise ValueError("MCP service settings differ from provisioning")
         asyncio.run(serve_http(port, allow_live, stop, ready))
 
-    _windows(name, run, stop, ready_after_start=True)
+    from tradeplans.windows_service import host
+    host(name, run, stop, ready_after_start=True)
 
 
 if __name__ == "__main__":

@@ -179,7 +179,7 @@ unresolved orders before resuming. Outstanding ownership or unresolved orders
 block removal and fresh trading starts. The manager never automatically restarts a plan.
 
 ```sh
-uv run --locked --extra mcp python -m tradeplans.mcp.server --port 8000
+uv run --locked --extra mcp tradeplans-deploy mcp serve --port 8000
 ```
 
 Connect a trusted client to `http://127.0.0.1:8000/mcp` over Streamable HTTP.
@@ -189,8 +189,8 @@ requires the literal boolean `submit=true`. No tool accepts an environment overr
 
 #### Windows deployment runner service
 
-The separate `tradeplans-deploy` command manages the local GitHub Actions runner.
-See [Windows runner service setup](docs/deploy-runner.md). It does not deploy
+The separate `tradeplans-deploy` command manages MCP, the OpenAI tunnel, and the GitHub Actions runner through the `mcp`, `tunnel`, and `runner` subcommands.
+See [Windows runner service setup](docs/deploy-runner.md). See also [OpenAI tunnel service setup](docs/deploy-tunnel.md). It does not deploy
 TradePlans or migrate the database.
 
 #### Windows MCP service
@@ -209,7 +209,7 @@ In an elevated PowerShell, provision the service:
 
 ```powershell
 $operator = "$env:COMPUTERNAME\TradePlansOperator"
-tradeplans mcp provision --account $operator --port 8000
+tradeplans-deploy mcp provision --account $operator --port 8000
 ```
 
 Enter the Windows account password at the hidden prompt. The service is
@@ -226,10 +226,10 @@ Windows service manager user.
 From a normal PowerShell as that operator, using the same selected environment:
 
 ```powershell
-tradeplans mcp start
-tradeplans mcp status
-tradeplans mcp restart
-tradeplans mcp stop
+tradeplans-deploy mcp start
+tradeplans-deploy mcp status
+tradeplans-deploy mcp restart
+tradeplans-deploy mcp stop
 ```
 
 Status reports Windows SCM state, PID, and exit codes (not brokerage health).
@@ -239,8 +239,9 @@ without terminating strategy workers, cancelling brokerage orders or closing
 positions. Avoid stopping MCP while a request is in flight. The SCM operation
 waits for the requested lifecycle state or reports failure/timeout.
 
+Stop/deprovision the dependent tunnel before stopping/removing MCP.
 In an elevated shell, remove only the stopped MCP service with
-`tradeplans mcp deprovision`. This does not remove the configuration, database,
+`tradeplans-deploy mcp deprovision`. This does not remove the configuration, database,
 journal, strategies, or worker service slots. Provisioning pins the interpreter,
 package directory, selected environment, port and live setting. To change those
 settings or relocate the package installation, stop and deprovision from the

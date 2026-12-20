@@ -1,6 +1,6 @@
 # TradePlans deployment runner service (Windows)
 
-`tradeplans-deploy` currently manages **only the GitHub Actions runner
+`tradeplans-deploy runner` manages **only the GitHub Actions runner
 process**. It never deploys TradePlans, upgrades an environment, runs a
 database migration or interacts with Schwab. It is a separate console command
 in the TradePlans wheel (install it into a dedicated, administrator-controlled
@@ -32,7 +32,7 @@ From an elevated PowerShell using the installed management utility:
 ```powershell
 $env:TRADEPLANS_RUNNER_DIR = "C:\actions-runner"
 $runner = "$env:COMPUTERNAME\TradePlansRunner"
-tradeplans-deploy provision --account $runner
+tradeplans-deploy runner provision --account $runner
 ```
 
 Replace the example directory and account with the real local runner directory
@@ -50,10 +50,10 @@ it starts automatically at Windows boot unless `--manual-start` is supplied.
 From the service manager's normal PowerShell:
 
 ```powershell
-tradeplans-deploy start
-tradeplans-deploy status
-tradeplans-deploy restart
-tradeplans-deploy stop
+tradeplans-deploy runner start
+tradeplans-deploy runner status
+tradeplans-deploy runner restart
+tradeplans-deploy runner stop
 ```
 
 Windows reports the state and PID of the wrapper (service name
@@ -71,7 +71,7 @@ configure automatic recovery retries.
 In an elevated shell, remove only the stopped service:
 
 ```powershell
-tradeplans-deploy deprovision
+tradeplans-deploy runner deprovision
 ```
 
 Deprovision removes the SCM registration only; it does not deregister the

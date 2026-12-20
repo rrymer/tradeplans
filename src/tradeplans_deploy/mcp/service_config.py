@@ -59,7 +59,7 @@ def image(name, payload):
         "settings=json.loads(base64.urlsafe_b64decode(payload))[1];"
         "os.environ.pop('TRADEPLANS_ENV_DIR',None);os.environ.update(settings);"
         "site.addsitedir(packages);sys.argv=[sys.argv[0],name,payload];"
-        "runpy.run_module('tradeplans.mcp.service_host',run_name='__main__')"
+        "runpy.run_module('tradeplans_deploy.mcp.service_host',run_name='__main__')"
     )
     return subprocess.list2cmdline([sys._base_executable, "-I", "-S", "-c",
                                    bootstrap, sysconfig.get_path("purelib"), name, payload])
