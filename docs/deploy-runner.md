@@ -80,3 +80,9 @@ management installation to change the runner directory or service identity.
 No application deployments are triggered by these commands. The actual
 runner service and GitHub connectivity must be verified on Windows before
 enabling any deployment workflow.
+
+The opt-in [UAT artifact delivery workflow](uat-delivery.md) is separate
+from the runner service lifecycle. Read its trust-boundary and bootstrap
+requirements before enabling it; the public-repository runner must not be
+treated as isolated from untrusted workflows merely because delivery is
+release-gated.

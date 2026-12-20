@@ -78,3 +78,8 @@ is not authorization. The eventual permanent-release-asset alternative
 would require building and attaching assets **before** publishing a draft
 release. Neither deployment nor database migration is performed by this
 workflow.
+
+Published immutable prereleases from signed canonical main can optionally
+be delivered to an isolated Windows UAT inbox by the separate
+[UAT artifact delivery workflow](uat-delivery.md). It is disabled by default
+and does not install the wheel or change any service or database.

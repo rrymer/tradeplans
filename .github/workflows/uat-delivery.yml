@@ -1,0 +1,81 @@
+name: UAT artifact delivery
+
+on:
+  workflow_run:
+    workflows: ["Release wheel"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+
+# The delivery policy runs from the default branch, not from the release tag.
+concurrency:
+  group: tradeplans-uat-delivery
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: >-
+      github.repository == 'rrymer/tradeplans' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'release' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      eligible: ${{ steps.inspect.outputs.eligible }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check release and build eligibility
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          python3 -I -S src/tradeplans_deploy/delivery.py inspect \
+            --gh "$(realpath "$(command -v gh)")" \
+            --run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_RUN_ATTEMPT"
+
+  stage:
+    needs: authorize
+    if: >-
+      needs.authorize.outputs.eligible == 'true' &&
+      vars.TRADEPLANS_UAT_DELIVERY_ENABLED == 'true'
+    environment: uat-delivery
+    runs-on: [self-hosted, Windows, X64, tradeplans-uat-delivery]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      # No checkout, wheel execution, package installation, or external action.
+      # The verifier and its interpreter/gh must be provisioned by the operator
+      # outside the runner's writable workspace.
+      - name: Verify and stage immutable prerelease
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DELIVERY_PYTHON: ${{ secrets.TRADEPLANS_DELIVERY_PYTHON }}
+          DELIVERY_SCRIPT: ${{ secrets.TRADEPLANS_DELIVERY_SCRIPT }}
+          DELIVERY_GH: ${{ secrets.TRADEPLANS_DELIVERY_GH }}
+          DELIVERY_INBOX: ${{ secrets.TRADEPLANS_UAT_INBOX }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($p in @($env:DELIVERY_PYTHON, $env:DELIVERY_SCRIPT, $env:DELIVERY_GH, $env:DELIVERY_INBOX)) {
+            if ($p -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $p)) {
+              throw 'Configure the operator-controlled delivery paths before enabling UAT delivery'
+            }
+          }
+          & $env:DELIVERY_PYTHON -I -S $env:DELIVERY_SCRIPT stage `
+            --gh $env:DELIVERY_GH --inbox $env:DELIVERY_INBOX `
+            --run-id $env:SOURCE_RUN_ID --attempt $env:SOURCE_RUN_ATTEMPT
+          if ($LASTEXITCODE -ne 0) { throw 'UAT artifact delivery failed' }
