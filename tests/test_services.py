@@ -25,6 +25,7 @@ class ServiceTests(unittest.TestCase):
         self.source = initialize_strategy(self.root / "example.yaml")
         self.enterContext(patch.object(conf, "DB_PATH", str(self.root / "db")))
         self.enterContext(patch.object(conf, "ISOLATED_ENVIRONMENT", True))
+        self.enterContext(patch("tradeplans.services.pool.enabled", return_value=False))
         self.install = self.enterContext(patch.object(native, "install"))
         self.remove = self.enterContext(patch.object(native, "remove"))
         self.start = self.enterContext(patch.object(native, "start"))
@@ -198,10 +199,9 @@ class ManagerTests(unittest.TestCase):
             native.remove(name)
             self.assertFalse(plist.exists())
         with patch.object(sys, "platform", "win32"):
-            native.install(name)
-            self.assertIn("demand", run.call_args.args)
-            self.assertIn("tradeplans.service_host", run.call_args.args[4])
+            with self.assertRaises(PermissionError):
+                native.install(name)
+            with self.assertRaises(PermissionError):
+                native.remove(name)
             native.start(name)
             run.assert_called_with("sc.exe", "start", name)
-            native.remove(name)
-            run.assert_called_with("sc.exe", "delete", name)

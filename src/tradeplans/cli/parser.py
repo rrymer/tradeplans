@@ -268,6 +268,17 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--snapshot-id", type=int)
             sub.add_argument("--contract-symbol")
 
+    services = commands.add_parser("services", help="Manage Windows service slots")
+    service_commands = services.add_subparsers(dest="service_command", required=True)
+    service_commands.add_parser("status", help="Show capacity and assignments")
+    for verb in ("provision", "deprovision", "repair"):
+        operation = service_commands.add_parser(verb)
+        if verb != "repair":
+            operation.add_argument("--count", required=True, type=int)
+        operation.add_argument("--account", help="Windows worker account (default current user)")
+        if verb != "deprovision":
+            operation.add_argument("--operator", help="Windows controller account (default current user)")
+
     strategy = commands.add_parser("strategy", help="Author and run strategy definitions")
     strategy_commands = strategy.add_subparsers(dest="strategy_command", required=True)
     install = strategy_commands.add_parser("install", help="Register an existing YAML file")

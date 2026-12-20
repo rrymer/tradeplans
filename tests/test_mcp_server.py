@@ -16,7 +16,7 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({tool.name for tool in tools.tools}, {
                 "list_strategies", "list_instances", "get_strategy", "get_instance",
                 "install_strategy", "start_strategy", "stop_strategy", "resume_strategy",
-                "remove_strategy"})
+                "remove_strategy", "service_status"})
             with patch.object(services, "install_strategy", return_value=services.Result("OK")) as install:
                 reply = await client.call_tool("install_strategy", {"strategy_yaml": "strategy: {}"})
                 self.assertEqual(reply.structured_content["code"], "OK")

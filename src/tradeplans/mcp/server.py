@@ -23,6 +23,12 @@ Submit = Annotated[bool, Field(strict=True)]
 
 
 @server.tool(annotations=_read)
+def service_status() -> Result:
+    """Inspect Windows service capacity and dedicated strategy assignments."""
+    return services.service_status()
+
+
+@server.tool(annotations=_read)
 def list_strategies() -> Result:
     """List installed strategies and their exact IDs in this environment."""
     return services.list_strategies()

@@ -74,7 +74,7 @@ def main():
         from tradeplans.services import native
         from tradeplans.services.worker import execute
         if native.identity() != owner:
-            raise PermissionError("Configure the service to run as the installing user")
+            raise PermissionError("Service account differs from provisioned identity")
         execute(name, stop)
 
     if sys.platform == "win32":

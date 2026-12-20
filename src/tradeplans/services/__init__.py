@@ -11,7 +11,8 @@ import time
 from tradeplans.execution.live import _load
 from tradeplans.locks import file_lock, lock_path
 from tradeplans.store import database, instances
-from . import native, registry
+from . import native, pool, registry
+from contextlib import nullcontext
 
 ACTIVE = {"STARTING", "BOOTING", "READY", "RUNNING", "STOPPING"}
 TIMEOUT = 45
@@ -83,16 +84,39 @@ def install_strategy(*, strategy_yaml=None, file_path=None):
         path = database.default_db_path().parent / "strategies" / (key + ".yaml")
         if path.parent.is_symlink() or re.fullmatch(r"(?i)CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", key.split(".")[0]):
             raise ValueError("Invalid strategy destination")
-    with _lock(key):
+    with _lock(key), pool.lock() if pool.enabled() else nullcontext():
         existing = registry.current(key)
         if existing:
             return _result(existing, "ALREADY_EXISTS")
-        if file_path is None:
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with path.open("xb") as stream:
-                stream.write(source)
-        name = native.service_name(key)
-        registry.register(key, path, sha256(source).hexdigest(), name)
+        pooled = pool.enabled()
+        if pooled:
+            name = next((s["service_name"] for s in pool.slots() if s["available"]), None)
+            if name is None:
+                return Result("NO_AVAILABLE_SERVICES", "No stopped, unassigned slot in this environment")
+        else:
+            name = native.service_name(key)
+        digest = sha256(source).hexdigest()
+        created = False
+        try:
+            if file_path is None:
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                # Retry only an identical failed installation. Never replace
+                # a retained definition or follow an existing symlink.
+                retry = (pooled and path.exists() and not path.is_symlink()
+                         and registry.rows("strategy_id=? AND file_path=? AND definition_hash=? "
+                                           "AND state='INSTALL_FAILED'", (key, str(path), digest))
+                         and path.read_bytes() == source)
+                if not retry:
+                    with path.open("xb") as stream:
+                        created = True
+                        stream.write(source)
+            registry.register(key, path, digest, name, installed=pooled)
+        except Exception:
+            if created:
+                path.unlink(missing_ok=True)
+            raise
+        if pooled:
+            return _result(registry.current(key))
         row = registry.current(key)
         try:
             native.install(name)
@@ -110,6 +134,13 @@ def _launch(key, submit, resume=None):
             return _result(None)
         if type(submit) is not bool:
             return _result(row, "INVALID_STATE", "submit must be a boolean")
+        if pool.enabled():
+            name = row["service_name"]
+            states = pool.inventory()
+            if not pool.owns(name) or name not in states:
+                return _result(row, "INVALID_STATE", "Missing or legacy service; inspect services status")
+            if states[name] != "STOPPED":
+                return _result(row, "ALREADY_RUNNING")
         if native.pid(row["service_name"]):
             return _result(row, "ALREADY_RUNNING")
         if row["state"] in ACTIVE:
@@ -183,7 +214,8 @@ def stop_strategy(instance_id):
         return _result(None)
     with _lock(row["strategy_id"]):
         row = registry.instance(instance_id)
-        if not row["current"] or row["state"] != "RUNNING" or not native.verified(row):
+        if (not row["current"] or row["state"] != "RUNNING"
+                or (pool.enabled() and not pool.owns(row["service_name"])) or not native.verified(row)):
             return _result(row, "INVALID_STATE")
         if not registry.transition(row, "STOPPING"):
             return _result(row, "STOP_FAILED")
@@ -198,10 +230,19 @@ def stop_strategy(instance_id):
 
 @_boundary
 def remove_strategy(strategy_id):
-    with _lock(strategy_id):
+    with _lock(strategy_id), pool.lock() if pool.enabled() else nullcontext():
         row = registry.current(strategy_id)
         if not row:
             return _result(None)
+        if pool.enabled():
+            name = row["service_name"]
+            if not pool.owns(name) and (name != native.service_name(strategy_id) or not native.absent(name)):
+                return _result(row, "INVALID_STATE", "Retire the legacy OS service administratively first")
+            if pool.owns(name) and pool.inventory().get(name) != "STOPPED":
+                return _result(row, "INVALID_STATE", "Service missing or not stopped")
+            if registry.exposed(strategy_id) or not registry.transition(row, "REMOVED", current=0):
+                return _result(row, "INVALID_STATE", "Outstanding exposure or concurrent change")
+            return _result(registry.rows("service_id=?", (row["service_id"],))[0])
         # An interrupted removal can be retried after the manager has already
         # unregistered the service. Never use a stale PID to terminate anything.
         if row["state"] in {"INSTALLING", "REMOVING"} and native.absent(row["service_name"]):
@@ -253,3 +294,14 @@ def list_instances(strategy_id=None):
 @_boundary
 def get_instance(instance_id):
     return _result(next(iter(_history(instance_id=instance_id)), None))
+
+
+@_boundary
+def service_status():
+    if not pool.enabled():
+        return Result("UNSUPPORTED", "Service pools require Windows")
+    with pool.lock():
+        records = list(pool.slots())
+    free = sum(slot["available"] for slot in records)
+    total = sum(slot["state"] != "MISSING" for slot in records)
+    return Result("OK", f"{free} available of {total} provisioned", records)

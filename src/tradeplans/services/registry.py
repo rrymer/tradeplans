@@ -24,12 +24,15 @@ def instance(instance_id):
     return next(iter(rows("instance_id=?", (instance_id,))), None)
 
 
-def register(strategy_id, path, digest, name):
+def register(strategy_id, path, digest, name, *, installed=False):
     with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM strategy_service WHERE current=1 AND service_name=?", (name,)).fetchone():
+            raise ValueError("Service already assigned")
         db.execute("""INSERT INTO strategy_service
             (service_id,strategy_id,file_path,definition_hash,service_name,current,state,installed_at,updated_at)
-            VALUES (?,?,?,?,?,1,'INSTALLING',?,?)""",
-                   (str(uuid4()), strategy_id, str(path), digest, name, now(), now()))
+            VALUES (?,?,?,?,?,1,?,?,?)""",
+                   (str(uuid4()), strategy_id, str(path), digest, name, "INSTALLED" if installed else "INSTALLING", now(), now()))
 
 
 def transition(row, state, **fields):

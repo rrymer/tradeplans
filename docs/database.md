@@ -123,3 +123,11 @@ The worker claims STARTING once, signals READY after initialization, and waits
 for RUNNING before polling. STOPPING requests cooperative shutdown. The native
 manager owns liveness. A stale PID or creation time is reported as INTERRUPTED.
 Removing a registration clears its current flag and preserves execution data.
+
+On Windows the service inventory comes from SCM, scoped to the normalized
+database path. The current row's service_name is the exclusive assignment.
+Install checks the inventory under an environment-wide file lock, then checks
+the service name in a SQLite immediate transaction before inserting INSTALLED.
+Removing an inactive registration releases the slot and retains historical
+rows. Provisioning, repair and deprovisioning share the allocation lock.
+A missing assigned slot remains reserved for repair. No new schema is needed.

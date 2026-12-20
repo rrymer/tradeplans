@@ -35,7 +35,7 @@ def identity():
     return str(os.getuid())
 
 
-def command(name):
+def command(name, *, owner=None):
     # Pass only explicit settings. Never copy the controller's entire environment.
     settings = {
         "TRADEPLANS_CONFIG_PATH": str(Path(conf.CONFIG_PATH).resolve()),
@@ -45,7 +45,7 @@ def command(name):
     }
     if conf.ENV_DIR:
         settings["TRADEPLANS_ENV_DIR"] = str(conf.ENV_DIR)
-    payload = json.dumps([identity(), settings]).encode()
+    payload = json.dumps([owner or identity(), settings]).encode()
     return [sys.executable, "-I", "-m", "tradeplans.service_host", name,
             base64.urlsafe_b64encode(payload).decode()]
 
@@ -72,10 +72,7 @@ def _systemd_arg(arg):
 def install(name):
     args = command(name)
     if sys.platform == "win32":
-        # No password is sent through the CLI. Configure Log On locally before use.
-        _run("sc.exe", "create", name, "binPath=", subprocess.list2cmdline(args),
-             "start=", "demand", "obj=", r"NT AUTHORITY\LocalService")
-        return
+        raise PermissionError("Use tradeplans services provision")
     mac = sys.platform == "darwin"
     path = _plist(name) if mac else _unit(name)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -133,12 +130,11 @@ def verified(row):
 
 def pid(name):
     """Return None only on confirmed inactivity. Fail closed on manager errors."""
-    if not re.fullmatch(r"tradeplans-[0-9a-f]{32}", name):
+    if not re.fullmatch(r"tradeplans-(?:[0-9a-f]{32}|[0-9a-f]{24}-[0-9]{4})", name):
         raise ValueError("Invalid registered service name")
     if sys.platform == "win32":
-        result = _run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                      f"(Get-CimInstance Win32_Service -Filter \"Name='{name}'\" -ErrorAction Stop).ProcessId")
-        value = result.stdout.strip() or "0"
+        from .windows import pid as service_pid
+        return service_pid(name)
     elif sys.platform == "darwin":
         output = _run("launchctl", "print", _domain() + "/" + name).stdout
         match = re.search(r"^\s*pid = (\d+)", output, re.M)
@@ -164,7 +160,7 @@ def absent(name):
 
 def remove(name):
     if sys.platform == "win32":
-        _run("sc.exe", "delete", name)
+        raise PermissionError("Use tradeplans services deprovision")
     elif sys.platform == "darwin":
         _run("launchctl", "bootout", _domain() + "/" + name)
         _plist(name).unlink(missing_ok=True)

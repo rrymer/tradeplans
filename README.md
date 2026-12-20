@@ -83,14 +83,79 @@ There is no update or automatic versioning. Changed bytes prevent execution.
 Removal preserves files and history. Archive or rename files yourself before
 reinstalling. A previous installation's instances remain available for inspection.
 
-Each strategy runs as a separate on-demand service under the installing user.
-Linux requires a running systemd user manager. macOS uses launchd in the user's GUI
-session. Windows uses SCM and requires service management permissions. After
-installation configure the returned service_name in services.msc under Log On
-to use the installing Windows account with service logon rights. The initial
-LocalService identity cannot run the strategy. Never send the password in chat.
-Use a stable installed virtual environment and ensure the native account can
-access its credential store. Reinstall after moving Python or changing profiles.
+### Dedicated Windows services
+
+Each installed strategy owns one demand-start Windows service until removal,
+even while stopped. Starting a new instance or resuming an existing one uses
+the same slot. Windows owns process lifetimes. No supervisor daemon is needed.
+Linux and macOS continue to create per-strategy systemd user units and launchd
+agents respectively.
+
+Select the same environment, credential profile and stable Python installation
+in both shells. Verify the absolute database path with `tradeplans db status`.
+Use an installed package in a trusted, administrator-controlled environment.
+Protect the interpreter, package files, activation scripts and configuration
+from changes by less privileged users. Never elevate MCP or the tunnel.
+The database and lock directory need read/write access for the controller
+and service account. Give the worker read access to installed YAML and access
+to its own credential store. Treat anyone who can change the database or
+issue management requests as a trusted strategy operator.
+
+In an **elevated PowerShell** window, provision an initial pool. Replace the
+example users with real Windows users. Both options default to the current
+identity. For separate accounts, specify them explicitly on every maintenance
+operation. Choose an ordinary worker user with the Windows **Log on as a
+service** right. Provisioning verifies that right at service logon. Error 1385
+means the account lacks the required logon permission. Enter its password
+once at the hidden local prompt. Never pass it as an argument or in chat.
+
+```powershell
+$worker = "$env:COMPUTERNAME\TradePlansWorker"
+$operator = "$env:COMPUTERNAME\TradePlansOperator"
+tradeplans services provision --count 3 --account $worker --operator $operator
+```
+
+The operator receives per-slot query status, start and stop rights. Existing
+permissions are preserved. Operators must also be able to enumerate services.
+No SCM creation, deletion or service configuration permission is granted.
+Use a normal PowerShell window for all strategy operations and MCP.
+
+```powershell
+tradeplans services status
+tradeplans strategy list
+```
+
+MCP exposes the same read-only capacity and assignments through
+`service_status`. When full, install returns `NO_AVAILABLE_SERVICES` before
+writing YAML. Remove an inactive strategy or ask an administrator to add slots.
+Service names include a hash of the database path and a four-digit slot number.
+Keep that path fixed. There is no automatic reallocation or restart.
+
+Use the following commands only for maintenance in an elevated shell.
+
+```powershell
+tradeplans services repair --account $worker --operator $operator
+tradeplans services deprovision --count 1 --account $worker
+```
+
+Provision adds the requested count. Deprovision selects the highest-numbered
+stopped, unassigned slots. Repair restores missing assigned services and adds
+missing operator permissions on stopped slots. It skips busy services and
+refuses unexpected executable or identity changes. It does not revoke previous
+grants or rotate passwords. Inspect status after any partial failure, since
+SCM operations are not transactional. Retire slots before changing the
+interpreter, environment paths or account. Review any ACL or configuration
+drift locally.
+
+**Upgrading from the original Windows alpha.** Back up the database first.
+Stop legacy workers and reconcile exposure before upgrading. Retire the old
+dedicated service administratively after confirming its exact identity, then
+remove the inactive registration and reinstall from the preserved YAML.
+Old registrations cannot start on the new pool. A prior failed MCP installation
+can retry identical bytes at the same path if the registry records INSTALL_FAILED.
+Other existing files still block MCP writes. The v7 database needs no new migration.
+
+### Execution and MCP
 
 Starts simulate by default using real market data and synthetic fills.
 Simulation state is in memory. Start a new simulation after stopping one.
@@ -132,7 +197,7 @@ environment. Exclude credentials and YAML. The server has no Library access.
 Treat snapshots as discovery aids and query the service for current state.
 
 Run the integration tests with
-`uv run --locked --extra mcp python -m unittest tests.test_services tests.test_mcp_server`.
+`uv run --locked --extra mcp python -m unittest tests.test_services tests.test_service_pool tests.test_mcp_server`.
 
 ## Package organization
 
