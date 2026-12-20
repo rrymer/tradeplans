@@ -325,3 +325,6 @@ release (skip), a UAT tag build (no delivery), and an altered bundle
 (rejection, no new directory). Use a disposable system for adverse
 runner security tests. No installation, rollback or production deployment
 is authorized by this PR.
+
+The next step is [independent UAT candidate preparation](uat-activation.md),
+which builds a verified inactive environment without changing services.

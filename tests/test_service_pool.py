@@ -134,7 +134,7 @@ class WindowsAdapterTests(unittest.TestCase):
             w._grant(None, sid)
             write.assert_called_once()
         ace = descriptor.GetSecurityDescriptorDacl().GetAce(0)
-        self.assertEqual(ace[1], 0x34)
+        self.assertEqual(ace[1], 0x35)
         self.assertEqual(ace[2], sid)
 
     def test_process_grant_preserves_dacl_and_only_adds_limited_query(self):

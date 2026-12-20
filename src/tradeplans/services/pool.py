@@ -1,10 +1,8 @@
 """Windows SCM owns capacity. Current registry rows own assignments."""
-from hashlib import sha256
-import os
 import re
 import sys
 
-from tradeplans.locks import file_lock, lock_path
+from tradeplans.strategy_release import pool_prefix, pool_lock
 from tradeplans.store.database import default_db_path
 from . import registry
 
@@ -14,8 +12,7 @@ def enabled():
 
 
 def prefix():
-    path = os.path.normcase(str(default_db_path().resolve()))
-    return "tradeplans-" + sha256(path.encode()).hexdigest()[:24] + "-"
+    return pool_prefix(default_db_path())
 
 
 def owns(name):
@@ -23,8 +20,7 @@ def owns(name):
 
 
 def lock():
-    db = default_db_path().resolve()
-    return file_lock(lock_path(db.parent / ".locks", "pool", prefix()), timeout=10)
+    return pool_lock(default_db_path())
 
 
 def inventory():

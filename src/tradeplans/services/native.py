@@ -45,6 +45,9 @@ def service_settings():
     }
     if conf.ENV_DIR:
         settings["TRADEPLANS_ENV_DIR"] = str(conf.ENV_DIR)
+    from tradeplans.strategy_release import POINTER_ENV, configured_pointer
+    if pointer := configured_pointer():
+        settings[POINTER_ENV] = str(pointer)
     return settings
 
 

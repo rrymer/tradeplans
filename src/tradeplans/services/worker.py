@@ -42,6 +42,15 @@ def execute(name, stop, *, operator_sid=None):
         detail = f"Worker creation time query failed for PID {pid}: {native.error_label(exc)}"
         registry.transition(row, "FAILED", pid=pid, exit_detail=detail)
         raise
+    from tradeplans.strategy_release import configured_pointer, worker_report
+    if configured_pointer() is not None:
+        from importlib.metadata import version
+        from tradeplans.store.database import default_db_path
+        try:
+            worker_report(default_db_path(), name, pid, started, version("tradeplans"))
+        except Exception as exc:
+            registry.transition(row, "FAILED", pid=pid, exit_detail="Worker version reporting failed")
+            raise
     if not registry.transition(row, "BOOTING", pid=pid, process_started_at=started):
         return
 

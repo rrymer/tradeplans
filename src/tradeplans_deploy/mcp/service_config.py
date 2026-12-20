@@ -44,7 +44,7 @@ def decode(payload):
                 "SCHWAB_KEYCHAIN_ACCOUNT", "SCHWAB_REDIRECT_URI"}
     if (not isinstance(owner, str) or not owner or type(allow_live) is not bool
             or not isinstance(settings, dict)
-            or not required <= settings.keys() <= required | {"TRADEPLANS_ENV_DIR"}
+            or not required <= settings.keys() <= required | {"TRADEPLANS_ENV_DIR", "TRADEPLANS_STRATEGY_CURRENT"}
             or not all(isinstance(value, str) for value in settings.values())):
         raise ValueError("Invalid MCP service payload")
     return owner, settings, port, allow_live
@@ -57,7 +57,7 @@ def image(name, payload):
         "import base64,json,os,runpy,site,sys;"
         "packages,name,payload=sys.argv[1:];"
         "settings=json.loads(base64.urlsafe_b64decode(payload))[1];"
-        "os.environ.pop('TRADEPLANS_ENV_DIR',None);os.environ.update(settings);"
+        "os.environ.pop('TRADEPLANS_ENV_DIR',None);os.environ.pop('TRADEPLANS_STRATEGY_CURRENT',None);os.environ.update(settings);"
         "site.addsitedir(packages);sys.argv=[sys.argv[0],name,payload];"
         "runpy.run_module('tradeplans_deploy.mcp.service_host',run_name='__main__')"
     )
