@@ -56,16 +56,45 @@ def _read(path):
         """)]
 
 
+def _identities(path=None):
+    """Include reserved worker IDs so a prefix cannot target a different journal."""
+    source = database.default_db_path() if path is None else Path(path).expanduser().resolve()
+    if not source.exists():
+        return {}
+    with closing(database._open(source, "ro")) as db:
+        if database._version(db) != database.SCHEMA_VERSION:
+            raise database.DatabaseError("Unsupported journal schema; run db migrate explicitly")
+        return dict(db.execute("""
+            SELECT instance_id, NULL FROM strategy_instance
+            UNION ALL
+            SELECT s.instance_id, s.strategy_id FROM strategy_service s
+            WHERE s.instance_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM strategy_instance i WHERE i.instance_id=s.instance_id)
+        """))
+
+
+def unjournaled_strategy(instance_id):
+    return _identities().get(instance_id)
+
+
+def missing_journal_message(instance_id, strategy_id):
+    return (f"Service instance {instance_id} has no execution journal in this database. "
+            f"Inspect history with tradeplans strategy instances {strategy_id}. "
+            "Only journaled executions can be abandoned, reconciled or resumed.")
+
+
 def resolve_instance_id(prefix, *, path=None):
     if not isinstance(prefix, str) or not prefix.strip():
         raise ValueError("Instance ID required")
-    ids = [row["instance_id"] for row in _read(path)]
-    if prefix in ids:
-        return prefix
-    matches = [value for value in ids if value.startswith(prefix)]
-    if len(matches) != 1:
-        raise ValueError("Ambiguous instance ID" if matches else "Unknown instance ID")
-    return matches[0]
+    ids = _identities(path)
+    if prefix not in ids:
+        matches = [value for value in ids if value.startswith(prefix)]
+        if len(matches) != 1:
+            raise ValueError("Ambiguous instance ID" if matches else "Unknown instance ID")
+        prefix = matches[0]
+    if ids[prefix] is not None:
+        raise ValueError(missing_journal_message(prefix, ids[prefix]))
+    return prefix
 
 
 def list_instances(*, plan_path=None, path=None):
@@ -86,7 +115,7 @@ def list_instances(*, plan_path=None, path=None):
                for p in definition.get("positions", {}).values()):
             plan = loader.load(source.decode("utf-8-sig"))
     rows = _read(path)
-    ids = [row["instance_id"] for row in rows]
+    ids = _identities(path) if rows else {}
     summaries = []
     for row in rows:
         metadata = json.loads(row["activation"] or "{}")

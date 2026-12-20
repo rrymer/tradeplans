@@ -15,7 +15,9 @@ def rows(where="current=1", args=()):
         return [dict(r) for r in db.execute(
             f"""SELECT service_id,strategy_id,file_path,definition_hash,service_name,current,
                        instance_id,submit,resuming,state,pid,process_started_at,installed_at,
-                       updated_at,exit_detail
+                       updated_at,exit_detail,
+                       EXISTS(SELECT 1 FROM strategy_instance i
+                              WHERE i.instance_id=strategy_service.instance_id) AS journal_present
                 FROM strategy_service WHERE {where} ORDER BY updated_at DESC""", args)]
 
 
@@ -70,9 +72,9 @@ def prepare(row, submit, resume):
     return current(row["strategy_id"])
 
 
-def exposed(strategy_id, excluding=None):
+def exposure_ids(strategy_id, excluding=None):
     with closing(connect()) as db:
-        return bool(db.execute("""SELECT 1 FROM strategy_service s WHERE strategy_id=? AND
+        return [r[0] for r in db.execute("""SELECT s.instance_id FROM strategy_service s WHERE strategy_id=? AND
             instance_id IS NOT ? AND (EXISTS (SELECT 1 FROM action_invocation a WHERE a.instance_id=s.instance_id AND resolved=0)
              OR EXISTS (SELECT 1 FROM strategy_owned_leg l WHERE l.instance_id=s.instance_id AND quantity<>0))
-            LIMIT 1""", (strategy_id, excluding)).fetchone())
+            ORDER BY s.instance_id""", (strategy_id, excluding))]

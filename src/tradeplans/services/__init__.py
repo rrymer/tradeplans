@@ -127,6 +127,11 @@ def install_strategy(*, strategy_yaml=None, file_path=None):
         return _result(registry.current(key))
 
 
+def _blocked(row, blockers):
+    return _result(dict(row, blocking_instance_ids=blockers), "INVALID_STATE",
+                   "Outstanding ownership or unresolved order. Inspect the blocking instances.")
+
+
 def _launch(key, submit, resume=None):
     if submit is not True:
         return Result("INVALID_STATE", "Live execution requires explicit submit=True")
@@ -150,17 +155,19 @@ def _launch(key, submit, resume=None):
             return _result(row, "INVALID_STATE")
         if resume is not None:
             prior = registry.instance(resume)
+            if not prior or not prior["journal_present"]:
+                return _missing_journal(resume)
             if (prior["submit"] != 1 or prior["installed_at"] != row["installed_at"]
                     or prior["definition_hash"] != row["definition_hash"]):
                 return _result(prior, "INVALID_STATE", "Resume requires the original installation and explicit submit")
-            if registry.exposed(key, excluding=resume):
-                return _result(prior, "INVALID_STATE", "Another instance has outstanding exposure")
+            if blockers := registry.exposure_ids(key, excluding=resume):
+                return _blocked(prior, blockers)
             row = prior
             journal = next((i for i in instances.list_instances() if i.instance_id == resume), None)
             if not journal or journal.status != "Unfinished" or journal.definition_hash != row["definition_hash"]:
                 return _result(row, "INVALID_STATE", "Check journal and reconcile before resuming")
-        elif registry.exposed(key):
-            return _result(row, "INVALID_STATE", "Outstanding ownership or unresolved order")
+        elif blockers := registry.exposure_ids(key):
+            return _blocked(row, blockers)
         if sha256(Path(row["file_path"]).read_bytes()).hexdigest() != row["definition_hash"]:
             return _result(row, "INVALID_DEFINITION", "Installed YAML changed")
         row = registry.prepare(row, submit, resume is not None)
@@ -250,16 +257,20 @@ def remove_strategy(strategy_id):
                 return _result(row, "INVALID_STATE", "Retire the legacy OS service administratively first")
             if pool.owns(name) and pool.inventory().get(name) != "STOPPED":
                 return _result(row, "INVALID_STATE", "Service missing or not stopped")
-            if registry.exposed(strategy_id) or not registry.transition(row, "REMOVED", current=0):
-                return _result(row, "INVALID_STATE", "Outstanding exposure or concurrent change")
+            if blockers := registry.exposure_ids(strategy_id):
+                return _blocked(row, blockers)
+            if not registry.transition(row, "REMOVED", current=0):
+                return _result(row, "INVALID_STATE", "Concurrent change during removal")
             return _result(registry.rows("service_id=?", (row["service_id"],))[0])
+        if blockers := registry.exposure_ids(strategy_id):
+            return _blocked(row, blockers)
         # An interrupted removal can be retried after the manager has already
         # unregistered the service. Never use a stale PID to terminate anything.
         if row["state"] in {"INSTALLING", "REMOVING"} and native.absent(row["service_name"]):
             registry.transition(row, "REMOVED", current=0)
             return _result(registry.rows("service_id=?", (row["service_id"],))[0])
-        if native.pid(row["service_name"]) or registry.exposed(strategy_id):
-            return _result(row, "INVALID_STATE", "Running or outstanding exposure")
+        if native.pid(row["service_name"]):
+            return _result(row, "INVALID_STATE", "Service is running")
         if not registry.transition(row, "REMOVING"):
             return _result(row, "INVALID_STATE")
         native.remove(row["service_name"])
@@ -269,7 +280,10 @@ def remove_strategy(strategy_id):
 
 @_boundary
 def get_strategy(strategy_id):
-    return _result(_refresh(registry.current(strategy_id)))
+    row = _refresh(registry.current(strategy_id))
+    if row:
+        row["blocking_instance_ids"] = registry.exposure_ids(strategy_id)
+    return _result(row)
 
 
 @_boundary
@@ -317,9 +331,17 @@ def service_status():
     return Result("OK", f"{free} available of {total} provisioned", records)
 
 
+def _missing_journal(instance_id):
+    strategy_id = instances.unjournaled_strategy(instance_id)
+    if strategy_id is None:
+        return _result(None)
+    return Result("INVALID_STATE", instances.missing_journal_message(instance_id, strategy_id))
+
+
 @_boundary
 def journal_status(instance_id: str) -> Result:
-    return _result(journal_reader.journal_status(instance_id))
+    summary = journal_reader.journal_status(instance_id)
+    return _result(summary) if summary else _missing_journal(instance_id)
 
 
 @_boundary
@@ -329,7 +351,7 @@ def tail_journal(instance_id=None, *, lines=20, after=None) -> Result:
     if after is not None and (type(after) is not int or not 0 <= after < 2**63):
         return Result("INVALID_ARGUMENT", "Invalid journal cursor")
     if instance_id is not None and journal_reader.journal_status(instance_id) is None:
-        return _result(None)
+        return _missing_journal(instance_id)
     if not database.default_db_path().exists():
         return Result("OK")
     events = journal_reader.read_events(instance_id, lines=lines, after=after, batch_size=lines)
@@ -347,7 +369,7 @@ def _journal_action(instance_id, *, reason=None):
 
     summary = journal_reader.journal_status(instance_id)
     if summary is None:
-        return _result(None)
+        return _missing_journal(instance_id)
     assignment = registry.instance(instance_id)
     guard = _lock(assignment["strategy_id"]) if assignment else nullcontext()
     with guard:

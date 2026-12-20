@@ -276,6 +276,49 @@ class ServiceTests(unittest.TestCase):
         self.remove.assert_not_called()
         self.start.assert_not_called()
 
+    def test_failed_launch_without_journal_is_identifiable_and_removable(self):
+        row = self.register()
+        instance = "00000000-0000-4000-8000-000000000001"
+        registry.transition(row, "FAILED", instance_id=instance, exit_detail="PlanConditionError")
+        self.assertFalse(services.get_strategy("example").records[0]["journal_present"])
+        with patch("tradeplans.brokers.schwab.api.account_numbers", side_effect=AssertionError):
+            for operation in (services.journal_status, services.tail_journal, services.abandon_strategy,
+                              services.reconcile_strategy, lambda key: services.resume_strategy(key, True)):
+                result = operation(instance)
+                self.assertEqual(result.code, "INVALID_STATE", result)
+                self.assertIn("no execution journal", result.message)
+            for verb in ("abandon", "reconcile"):
+                with redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(main(["strategy", verb, instance]), 1)
+                self.assertIn("strategy instances example", err.getvalue())
+            self.assertEqual(services.journal_status("unknown").code, "NOT_FOUND")
+            self.assertEqual(services.remove_strategy("example").code, "OK")
+        self.start.assert_not_called()
+        self.assertIsNone(services.get_instance(instance).records[0]["journal"])
+        self.assertTrue(self.source.exists())
+
+    def test_failed_launch_cannot_hide_an_older_position(self):
+        from tradeplans.store.instances import resolve_instance_id
+        from tradeplans.store.journal import SQLiteJournal
+        row = self.register()
+        registry.transition(row, "STOPPED", instance_id="abcdefgh-live", submit=1)
+        with SQLiteJournal("abcdefgh-live", row["definition_hash"], "test") as journal:
+            journal.activate("enter", plan_id="example")
+        with closing(database.connect()) as db, db:
+            db.execute("INSERT INTO strategy_owned_leg VALUES ('abcdefgh-live', 'shares', 'EQUITY', 'SPY', 1)")
+        failed = registry.prepare(registry.current("example"), True, False)
+        registry.transition(failed, "FAILED", instance_id="abcdefgh-failed", submit=0)
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            resolve_instance_id("abcdefgh")
+        status = services.get_strategy("example")
+        self.assertEqual(status.records[0]["blocking_instance_ids"], ["abcdefgh-live"])
+        for result in (services.remove_strategy("example"), services.start_strategy("example", True)):
+            self.assertEqual(result.code, "INVALID_STATE")
+            self.assertEqual(result.records[0]["blocking_instance_ids"], ["abcdefgh-live"])
+        self.assertTrue(services.get_instance("abcdefgh-live").records[0]["journal_present"])
+        self.start.assert_not_called()
+        self.remove.assert_not_called()
+
     def test_pid_reuse_is_not_a_match(self):
         self.pid.return_value = os.getpid()
         self.assertFalse(native.verified(dict(service_name="example", pid=os.getpid(),

@@ -197,6 +197,16 @@ Inspect status after TIMEOUT or failure before attempting another command.
 
 ### Journal and recovery tools
 
+The service reserves an instance ID before the execution journal is activated.
+For a failed launch, check `tradeplans strategy instances <strategy-id>` in the
+same environment. A row with `journal_present=0` and `journal: null` has no
+journal to resume, abandon or reconcile. Check earlier rows for exposure.
+If cleanup is the goal, stop any running worker and use
+`tradeplans strategy remove <strategy-id>`. Removal preserves YAML and history.
+Use `tradeplans strategy status <strategy-id>` to see `blocking_instance_ids`
+before removal. These are executions with ownership or an unresolved order. Never abandon a position solely to clear
+an error. Abandoning releases local ownership without closing the broker position.
+
 Use the full execution instance ID for recovery. A strategy ID or a unique
 prefix will fail. These tools use the server's configured database.
 
