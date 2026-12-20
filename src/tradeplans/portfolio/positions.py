@@ -7,6 +7,7 @@ from typing import Any
 from tradeplans.brokers.schwab.api import get_positions
 from tradeplans.analytics.technicals import technicals_for_positions
 from tradeplans.portfolio.funds import render_funds
+from tradeplans.portfolio.metrics import finite_number, unrealized_pnl
 from tradeplans.portfolio.option_structures import option_codes
 from tradeplans.brokers.schwab.quotes import prices_for_positions
 from tradeplans.store.positions import PositionStore
@@ -38,6 +39,35 @@ def _volume(value: float | None) -> str:
     if abs(value) >= 1000:
         return f"{value / 1000:.1f}k"
     return f"{value:.0f}"
+
+
+def dashboard_rows(positions, prices, *, codes, technicals=None):
+    """Project only display fields. Keep broker account metadata out of the result."""
+    rows = []
+    for position in positions:
+        instrument = position.get("instrument") or {}
+        key = PositionStore.key(instrument)
+        asset = instrument["assetType"].strip().upper()
+        price, underlying = prices.get(key, (None, None))
+        row = {
+            "symbol": instrument["symbol"],
+            "asset_type": asset,
+            "code": codes.get(key, _asset_code(asset)),
+            "long_quantity": finite_number(position.get("longQuantity")),
+            "short_quantity": finite_number(position.get("shortQuantity")),
+            "average_price": finite_number(position.get("averagePrice")),
+            "price": finite_number(price),
+            "underlying_price": finite_number(underlying),
+            "market_value": finite_number(position.get("marketValue")),
+            "day_pnl": finite_number(position.get("currentDayProfitLoss")),
+            "unrealized_pnl": finite_number(unrealized_pnl(position)),
+        }
+        if technicals is not None:
+            values = technicals.get(key) or {}
+            row["technicals"] = {name: finite_number(values.get(name))
+                                 for name in ("rsi_5m", "session_volume", "adv_10d")}
+        rows.append(row)
+    return rows
 
 
 def render_positions(
@@ -72,31 +102,21 @@ def render_positions(
         if include_ids:
             headings.insert(0, "UUID")
         rows = []
-        for pos in positions:
-            instrument = pos.get("instrument") or {}
-            key = PositionStore.key(instrument)
-            instrument_price, underlying_price = prices.get(key, (None, None))
-            row = [
-                str(instrument.get("symbol") or "?"),
-                (codes.get(key, "O") if str(instrument.get("assetType") or "").upper() == "OPTION"
-                 else _asset_code(str(instrument.get("assetType") or ""))),
-                _fmt(pos.get("longQuantity")),
-                _fmt(pos.get("shortQuantity")),
-                _fmt(pos.get("averagePrice")),
-                _fmt(instrument_price),
-                _fmt(underlying_price),
-                _fmt(pos.get("marketValue")),
-                _fmt(pos.get("currentDayProfitLoss")),
-            ]
+        data = dashboard_rows(positions, prices, codes=codes, technicals=technicals)
+        for pos, item_row in zip(positions, data):
+            row = [item_row["symbol"], item_row["code"]]
+            row.extend(_fmt(item_row[name]) for name in (
+                "long_quantity", "short_quantity", "average_price", "price",
+                "underlying_price", "market_value", "day_pnl"))
             if technicals is not None:
-                values = technicals.get(key) or {}
+                values = item_row["technicals"]
                 row.extend([
                     _fmt(values.get("rsi_5m"), 1),
                     _volume(values.get("session_volume")),
                     _volume(values.get("adv_10d")),
                 ])
             if include_ids:
-                row.insert(0, identities[key])
+                row.insert(0, identities[PositionStore.key(pos["instrument"])])
             rows.append(row)
         widths = [max(len(h), *(len(str(row[j])) for row in rows)) for j, h in enumerate(headings)]
         lines.append("  ".join(h.ljust(widths[j]) for j, h in enumerate(headings)))

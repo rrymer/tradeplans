@@ -268,8 +268,32 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--snapshot-id", type=int)
             sub.add_argument("--contract-symbol")
 
+    services = commands.add_parser("services", help="Manage Windows service slots")
+    service_commands = services.add_subparsers(dest="service_command", required=True)
+    service_commands.add_parser("status", help="Show capacity and assignments")
+    for verb in ("provision", "deprovision", "repair"):
+        operation = service_commands.add_parser(verb)
+        if verb != "repair":
+            operation.add_argument("--count", required=True, type=int)
+        operation.add_argument("--account", help="Windows worker account (default current user)")
+        if verb != "deprovision":
+            operation.add_argument("--operator", help="Windows controller account (default current user)")
+
     strategy = commands.add_parser("strategy", help="Author and run strategy definitions")
     strategy_commands = strategy.add_subparsers(dest="strategy_command", required=True)
+    install = strategy_commands.add_parser("install", help="Register an existing YAML file")
+    install.add_argument("path")
+    strategy_commands.add_parser("list", help="List registered strategies")
+    status = strategy_commands.add_parser("status", help="Inspect installed strategies")
+    status.add_argument("strategy_id", nargs="?")
+    history = strategy_commands.add_parser("instances", help="Show execution history")
+    history.add_argument("strategy_id", nargs="?")
+    for verb in ("start", "stop", "resume", "remove", "instance"):
+        operation = strategy_commands.add_parser(verb)
+        operation.add_argument("strategy_id" if verb in ("start", "remove") else "instance_id")
+        if verb in ("start", "resume"):
+            operation.add_argument("--submit", action="store_true", required=True,
+                                   help="Permit real broker orders")
     scaffold = strategy_commands.add_parser("init", help="Create a validated starter YAML definition")
     scaffold.add_argument("path", help="New .yaml or .yml file (never overwritten)")
 

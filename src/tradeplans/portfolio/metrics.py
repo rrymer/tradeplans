@@ -10,7 +10,7 @@ from tradeplans.brokers.schwab.api import get_positions
 from tradeplans.store.positions import PositionStore
 
 
-def _finite_number(value: Any) -> float | None:
+def finite_number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     number = float(value)
@@ -25,13 +25,13 @@ def unrealized_pnl(position: dict[str, Any]) -> float | None:
     Options default to a 100-share multiplier when Schwab does not supply one.
     """
     instrument = position.get("instrument") or {}
-    long_qty = _finite_number(position.get("longQuantity"))
-    short_qty = _finite_number(position.get("shortQuantity"))
-    average = _finite_number(position.get("averagePrice"))
-    market_value = _finite_number(position.get("marketValue"))
+    long_qty = finite_number(position.get("longQuantity"))
+    short_qty = finite_number(position.get("shortQuantity"))
+    average = finite_number(position.get("averagePrice"))
+    market_value = finite_number(position.get("marketValue"))
     if None in (long_qty, short_qty, average, market_value):
         return None
-    multiplier = _finite_number(instrument.get("multiplier"))
+    multiplier = finite_number(instrument.get("multiplier"))
     if multiplier is None:
         multiplier = (conf.STANDARD_OPTION_MULTIPLIER
                       if instrument.get("assetType", "").upper() == "OPTION" else 1.0)

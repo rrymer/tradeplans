@@ -1,15 +1,59 @@
-"""Read-only terminal dashboard for Schwab positions."""
+"""Read-only account dashboard for Schwab positions."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import sys
 import time
 
 from tradeplans import conf
-from tradeplans.brokers.schwab.api import get_positions
+from tradeplans.brokers.schwab.api import SchwabAPIError, get_positions
 from tradeplans.analytics.technicals import technicals_for_positions
-from tradeplans.portfolio.positions import render_positions
+from tradeplans.portfolio.funds import account_funds
+from tradeplans.portfolio.option_structures import option_codes
+from tradeplans.portfolio.positions import dashboard_rows, render_positions
 from tradeplans.brokers.schwab.quotes import prices_for_positions
 from tradeplans.store.positions import PositionStore
+
+
+def _account():
+    accounts = get_positions()
+    if len(accounts) != 1:
+        raise ValueError("Expected exactly one Schwab account")
+    return accounts[0]
+
+
+def _balances(account):
+    return {"fetched_at": datetime.now(timezone.utc).isoformat(), "funds": account_funds(account)}
+
+
+def funds_snapshot():
+    """Read available balances without fetching quotes or technical history."""
+    return _balances(_account())
+
+
+def dashboard_snapshot(*, symbol=None, technicals=False):
+    """Fetch one broker snapshot without reconciling local position or order IDs."""
+    account = _account()
+    snapshot = _balances(account)
+    positions = account["securitiesAccount"].get("positions")
+    if positions is None:
+        positions = []
+    if not isinstance(positions, list):
+        raise ValueError("Expected a list of positions")
+    # Infer structures on the full account before narrowing the quote requests.
+    codes = option_codes(positions)
+    selected = positions if symbol is None else [
+        pos for pos in positions
+        if pos["instrument"]["symbol"].strip().upper() == symbol.strip().upper()
+    ]
+    try:
+        prices = prices_for_positions(selected)
+    except SchwabAPIError:
+        prices = {}
+        snapshot["warning"] = "Quote request failed. Showing account values without quotes."
+    metrics = technicals_for_positions(selected) if technicals else None
+    snapshot["positions"] = dashboard_rows(selected, prices, codes=codes, technicals=metrics)
+    return snapshot
 
 
 def position_task(
@@ -21,9 +65,7 @@ def position_task(
     from tradeplans.cli.tasks import Task
 
     def update() -> bool:
-        accounts = get_positions()
-        if len(accounts) != 1:
-            raise ValueError("Expected exactly one Schwab account")
+        accounts = [_account()]
         positions = accounts[0]["securitiesAccount"].get("positions") or []
         with PositionStore() as store:
             ids = store.reconcile(positions)

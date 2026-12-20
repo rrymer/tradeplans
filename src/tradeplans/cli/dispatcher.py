@@ -19,7 +19,7 @@ from .commands import positions
 from .commands import monitor
 from .commands import analytics
 from .commands import options
-from .commands import strategy
+from .commands import strategy, services
 from .commands import dashboard
 
 _HANDLERS = {
@@ -35,6 +35,7 @@ _HANDLERS = {
     "analytics": analytics.run,
     "options": options.run,
     "strategy": strategy.run,
+    "services": services.run,
     "dashboard": dashboard.run,
 }
 

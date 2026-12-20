@@ -18,11 +18,18 @@ dependencies = [
     "pandas_market_calendars",
     "PyYAML>=6.0",
     "requests>=2.32,<3",
+    "pywin32>=306 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
 schwab = "tradeplans.cli.main:main"
 tradeplans = "tradeplans.cli.main:main"
+
+[project.optional-dependencies]
+mcp = [
+    "mcp>=2,<3",
+    "pydantic>=2,<3",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tradeplans"]

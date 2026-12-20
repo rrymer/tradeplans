@@ -243,50 +243,29 @@ def list_runs(args: argparse.Namespace) -> int:
     return 0
 
 
-def reconcile(args: argparse.Namespace) -> int:
-    """Explicitly resolve a linked terminal order using a broker GET only."""
+def _journal_command(args, operation, **kwargs):
     from tradeplans import conf
-    from tradeplans.brokers.schwab.api import account_numbers
-    from tradeplans.brokers.schwab.transport import SchwabHTTPTransport
-    from tradeplans.store.instances import list_instances, resolve_instance_id
-    from tradeplans.store.journal import SQLiteJournal, JournalError
+    from tradeplans.store.instances import resolve_instance_id
 
+    # Only the local CLI accepts a unique prefix.
     instance_id = resolve_instance_id(args.instance_id)
-    summary = next(row for row in list_instances() if row.instance_id == instance_id)
     conf.ensure_config_file()
-    account = account_numbers()
-    try:
-        with SQLiteJournal(instance_id, summary.definition_hash, account) as journal:
-            event = journal.reconcile_order(SchwabHTTPTransport(account))
-    except JournalError as exc:
-        raise CommandError(str(exc)) from exc
-    print(json.dumps({"instance_id": instance_id, "status": "Suspended",
-                      "order_id": event.data["order_id"],
-                      "order_status": event.data["status"],
-                      "sequence": event.sequence}, indent=2))
-    print("Order reconciled; no broker writes or strategy continuation. Explicit disposition required.")
+    result = operation(instance_id, **kwargs)
+    if result.code != "OK":
+        raise CommandError(result.message or result.code)
+    print(json.dumps(result.records[0], indent=2))
+    print(result.message)
     return 0
+
+
+def reconcile(args: argparse.Namespace) -> int:
+    from tradeplans.services import reconcile_strategy
+    return _journal_command(args, reconcile_strategy)
 
 
 def abandon(args: argparse.Namespace) -> int:
-    """Explicit operator action; no plan file or broker write required."""
-    from tradeplans import conf
-    from tradeplans.brokers.schwab.api import account_numbers
-    from tradeplans.store.instances import list_instances, resolve_instance_id
-    from tradeplans.store.journal import SQLiteJournal, JournalError
-
-    instance_id = resolve_instance_id(args.instance_id)
-    summary = next(row for row in list_instances() if row.instance_id == instance_id)
-    conf.ensure_config_file()
-    try:
-        with SQLiteJournal(instance_id, summary.definition_hash, account_numbers()) as journal:
-            event = journal.abandon(reason=args.reason)
-    except JournalError as exc:
-        raise CommandError(str(exc)) from exc
-    print(json.dumps({"instance_id": instance_id, "status": "Abandoned",
-                      "released_legs": event.data["released_legs"]}, indent=2))
-    print("No broker orders canceled or positions liquidated.")
-    return 0
+    from tradeplans.services import abandon_strategy
+    return _journal_command(args, abandon_strategy, reason=args.reason)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -306,4 +285,22 @@ def run(args: argparse.Namespace) -> int:
             return run_live(args)
         run_group(args)
         return 0
-    raise CommandError("Unknown strategy command")
+
+    from dataclasses import asdict
+    from tradeplans import services
+
+    commands = {
+        "install": lambda: services.install_strategy(file_path=args.path),
+        "list": services.list_strategies,
+        "status": lambda: (services.get_strategy(args.strategy_id)
+                           if args.strategy_id else services.list_strategies()),
+        "instances": lambda: services.list_instances(args.strategy_id),
+        "instance": lambda: services.get_instance(args.instance_id),
+        "start": lambda: services.start_strategy(args.strategy_id, args.submit),
+        "resume": lambda: services.resume_strategy(args.instance_id, args.submit),
+        "stop": lambda: services.stop_strategy(args.instance_id),
+        "remove": lambda: services.remove_strategy(args.strategy_id),
+    }
+    result = commands[args.strategy_command]()
+    print(json.dumps(asdict(result), indent=2))
+    return 0 if result.code == "OK" else 1
