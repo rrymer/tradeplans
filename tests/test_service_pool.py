@@ -69,7 +69,7 @@ class PoolTests(unittest.TestCase):
         del self.states[self.one]
         self.assertEqual(pool.select("provision", 1), [pool.prefix() + "0003"])
         self.assertEqual(pool.select("repair", None), [self.one, self.two])
-        self.assertEqual(services.start_strategy("example").code, "INVALID_STATE")
+        self.assertEqual(services.start_strategy("example", passive=True).code, "INVALID_STATE")
         self.assertEqual(services.remove_strategy("example").code, "INVALID_STATE")
         with self.assertRaises(ValueError):
             pool.select("provision", 0)

@@ -6,10 +6,7 @@ import os
 from pathlib import Path
 import time
 
-from tradeplans.execution.live import running_live, _load
-from tradeplans.execution.simulation import SimulatedRunner
-from tradeplans.execution.startup import RecoveredInstance
-from tradeplans.execution.state import StdoutJournal
+from tradeplans.execution.live import running_live
 from . import native, registry
 
 
@@ -17,8 +14,10 @@ from . import native, registry
 def _session(row, stopping):
     instance = row["instance_id"]
     digest = row["definition_hash"]
-    if row["passive"] and (row["submit"] or row["resuming"]):
-        raise ValueError("Passive monitoring cannot submit or resume")
+    if (row["passive"], row["submit"]) not in ((1, 0), (0, 1)):
+        raise ValueError("Worker requires exactly one of passive or submit")
+    if row["passive"] and row["resuming"]:
+        raise ValueError("Passive monitoring cannot resume")
     if row["submit"]:
         resume = bool(row["resuming"])
         with running_live(row["file_path"], submit=True, resume=instance if resume else None,
@@ -31,36 +30,22 @@ def _session(row, stopping):
         source = Path(row["file_path"]).read_bytes()
         if sha256(source).hexdigest() != digest:
             raise ValueError("Installed definition changed")
-        if row["passive"]:
-            from tradeplans.brokers.schwab.contracts import resolve_option
-            from tradeplans.monitoring.strategy import observe_step, schwab_snapshot
-            from tradeplans.strategy.loader import YamlDocumentLoader
-            from tradeplans.strategy.resolver import ContractResolver
+        from tradeplans.brokers.schwab.contracts import resolve_option
+        from tradeplans.monitoring.strategy import observe_step, schwab_snapshot
+        from tradeplans.strategy.loader import YamlDocumentLoader
+        from tradeplans.strategy.resolver import ContractResolver
 
-            plan = YamlDocumentLoader(resolver=ContractResolver(resolve_option)).load(
-                source.decode("utf-8-sig")
-            )
+        plan = YamlDocumentLoader(resolver=ContractResolver(resolve_option)).load(
+            source.decode("utf-8-sig")
+        )
 
-            def preview():
-                context = schwab_snapshot(plan, read_account_positions=True)
-                observation = observe_step(plan, context)
-                registry.observe(instance, asdict(observation))
-                return False
+        def preview():
+            context = schwab_snapshot(plan, read_account_positions=True)
+            observation = observe_step(plan, context)
+            registry.observe(instance, asdict(observation))
+            return False
 
-            yield preview
-            return
-        plan = _load(source)
-        with open(os.devnull, "w") as sink:
-            runner = SimulatedRunner(plan, poll_seconds=5, journal=StdoutJournal(stream=sink, pretty=False),
-                                     rule_recovery=RecoveredInstance(instance, digest, plan.entry.key, 0))
-
-            def update():
-                done = runner.update()
-                if runner.suspended:
-                    raise RuntimeError(runner.suspend_reason)
-                return done or runner.get_step().is_terminal
-
-            yield update
+        yield preview
 
 
 def execute(name, stop, *, operator_sid=None):

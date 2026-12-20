@@ -60,13 +60,13 @@ def install_strategy(strategy_yaml: str) -> Result:
 
 @server.tool(annotations=_write)
 def start_strategy(strategy_id: str, submit: StrictFlag = False, passive: StrictFlag = False) -> Result:
-    """Start by exact user-supplied ID. Default simulation uses synthetic fills.
+    """Start by exact user-supplied ID. Choose exactly one mode.
 
     passive=true monitors live quotes and account holdings without taking actions.
     submit=true permits real orders. These flags are mutually exclusive.
     """
-    if passive and submit:
-        return Result("INVALID_STATE", "Passive monitoring cannot submit orders")
+    if passive == submit:
+        return Result("INVALID_STATE", "Specify exactly one of passive=true or submit=true")
     if submit and not _allow_live:
         return Result("PERMISSION_DENIED", "Live execution disabled")
     return services.start_strategy(strategy_id, submit, passive=passive)

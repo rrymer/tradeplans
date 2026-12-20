@@ -67,7 +67,7 @@ profiles and ports for separate environments.
 ```sh
 uv run tradeplans strategy install example.yaml
 uv run tradeplans strategy list
-uv run tradeplans strategy start example
+uv run tradeplans strategy start example --passive
 uv run tradeplans strategy status example
 uv run tradeplans strategy instances example
 uv run tradeplans strategy stop <full-instance-id>
@@ -191,13 +191,15 @@ timestamp, step, trigger flag, action and possible next step. It remains availab
 after stopping. Stop by full instance ID and start a new monitor to run again.
 Passive and submit are mutually exclusive. A passive instance cannot become live.
 
-Starts simulate by default using real market data and synthetic fills.
-Simulation state is in memory. Start a new simulation after stopping one.
+Managed starts require exactly one of `--passive` or `--submit`. MCP requires
+exactly one of `passive=true` or `submit=true`. Omitting both rejects the
+request before an instance is created. For foreground simulation, use
+`tradeplans strategy run example.yaml --dry-run`.
 Only `strategy start <strategy-id> --submit` allows live orders on a fresh run.
 Use `strategy resume <full-instance-id> --submit` for a resumable live journal.
 A cooperative stop leaves broker orders and positions intact. Reconcile
 unresolved orders before resuming. Outstanding ownership or unresolved orders
-block removal and fresh simulation or trading starts. A stopped strategy can still be monitored passively. The manager never automatically restarts a plan.
+block removal and fresh trading starts. A stopped strategy can still be monitored passively. The manager never automatically restarts a plan.
 
 ```sh
 uv run --locked --extra mcp python -m tradeplans.mcp.server --port 8000
@@ -209,7 +211,7 @@ when every local caller is trusted to trade. Each live start or resume also
 requires the literal boolean `submit=true`. No tool accepts an environment override.
 
 Read with `list_strategies`, `get_strategy`, `list_instances`, and `get_instance`.
-Use `install_strategy(strategy_yaml)`, `start_strategy(strategy_id)`,
+Use `install_strategy(strategy_yaml)`, `start_strategy(strategy_id, passive=true)`,
 `stop_strategy(instance_id)`, `resume_strategy(instance_id)`, and
 `remove_strategy(strategy_id)`. A result includes code, message, environment,
 and records. Check code even on a successful MCP transport response. OK on

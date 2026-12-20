@@ -292,7 +292,7 @@ def build_parser() -> argparse.ArgumentParser:
         operation = strategy_commands.add_parser(verb)
         operation.add_argument("strategy_id" if verb in ("start", "remove") else "instance_id")
         if verb in ("start", "resume"):
-            mode = operation.add_mutually_exclusive_group()
+            mode = operation.add_mutually_exclusive_group(required=verb == "start")
             mode.add_argument("--submit", action="store_true", help="Permit real broker orders")
             if verb == "start":
                 mode.add_argument("--passive", action="store_true",

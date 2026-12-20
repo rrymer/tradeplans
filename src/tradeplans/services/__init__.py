@@ -208,6 +208,8 @@ def _launch(key, submit, resume=None, *, passive=False):
 
 @_boundary
 def start_strategy(strategy_id, submit=False, *, passive=False):
+    if type(passive) is not bool or type(submit) is not bool or passive == submit:
+        return Result("INVALID_STATE", "Specify exactly one of passive=True or submit=True")
     return _launch(strategy_id, submit, passive=passive)
 
 

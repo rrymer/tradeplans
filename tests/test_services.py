@@ -1,5 +1,5 @@
 """Service integration with a fake OS manager and no broker access."""
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -70,7 +70,7 @@ class ServiceTests(unittest.TestCase):
         with (patch("tradeplans.brokers.schwab.api.get_positions", side_effect=[flat, held]),
               patch("tradeplans.brokers.schwab.quotes.get_quotes", return_value=quotes),
               patch.object(worker, "running_live", side_effect=AssertionError),
-              patch.object(worker, "SimulatedRunner", side_effect=AssertionError),
+              patch("tradeplans.execution.simulation.SimulatedRunner", side_effect=AssertionError),
               worker._session(row, lambda: False) as update):
             self.assertFalse(update())
             first = services.get_instance(row["instance_id"]).records[0]
@@ -85,6 +85,24 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(last["step"], "enter")
             self.assertIn("observed_at", last)
             self.assertFalse(registry.exposed("example"))
+
+    def test_start_requires_exactly_one_mode_before_launch(self):
+        self.register()
+        original = registry.current("example")
+        for flags in ([], ["--passive", "--submit"]):
+            with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_code:
+                main(["strategy", "start", "example", *flags])
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn("--passive", err.getvalue())
+            self.assertIn("--submit", err.getvalue())
+        self.assertEqual(services.start_strategy("example").code, "INVALID_STATE")
+        self.assertEqual(registry.current("example"), original)
+        self.assertEqual(services.list_instances().records, [])
+        self.start.assert_not_called()
+        for mode in (0, 1):
+            with self.assertRaises(ValueError), worker._session(
+                    dict(original, passive=mode, submit=mode), lambda: False):
+                self.fail("Worker accepted an ambiguous mode")
 
     def test_passive_cli_and_invalid_combinations(self):
         self.register()
@@ -103,7 +121,7 @@ class ServiceTests(unittest.TestCase):
         path = Path(result.records[0]["file_path"])
         self.assertEqual(path.read_text(), source)
         self.assertEqual(services.install_strategy(strategy_yaml=source).code, "ALREADY_EXISTS")
-        self.assertEqual(services.start_strategy("exam").code, "NOT_FOUND")
+        self.assertEqual(services.start_strategy("exam", passive=True).code, "NOT_FOUND")
         self.assertEqual(services.remove_strategy("example").code, "OK")
         self.assertTrue(path.exists())
         self.assertEqual(services.install_strategy(strategy_yaml=source).code, "ALREADY_EXISTS")
@@ -124,14 +142,15 @@ class ServiceTests(unittest.TestCase):
         thread = threading.Thread(target=worker.execute, args=(native.service_name("example"), stop))
         self.pid.side_effect = lambda _: os.getpid() if thread.is_alive() else None
         self.start.side_effect = lambda _: thread.start()
-        with patch.object(worker.SimulatedRunner, "update", return_value=False), patch.object(
+        with patch("tradeplans.monitoring.strategy.schwab_snapshot",
+                   return_value={"positions.shares.is_flat": True, "market.ask": 499}), patch.object(
                 worker, "running_live", side_effect=AssertionError):
             try:
-                result = services.start_strategy("example")
+                result = services.start_strategy("example", passive=True)
                 self.assertEqual(result.code, "OK", result)
                 instance = result.records[0]["instance_id"]
                 self.assertEqual(result.records[0]["pid"], os.getpid())
-                self.assertEqual(services.start_strategy("example").code, "ALREADY_RUNNING")
+                self.assertEqual(services.start_strategy("example", passive=True).code, "ALREADY_RUNNING")
                 self.assertEqual(services.remove_strategy("example").code, "INVALID_STATE")
                 self.assertEqual(services.stop_strategy(instance[:8]).code, "NOT_FOUND")
                 self.assertEqual(services.stop_strategy(instance).code, "OK")
@@ -145,10 +164,10 @@ class ServiceTests(unittest.TestCase):
     def test_start_failure_and_timeout_disarm(self):
         self.register()
         self.start.side_effect = RuntimeError("failed")
-        self.assertEqual(services.start_strategy("example").code, "START_FAILED")
+        self.assertEqual(services.start_strategy("example", passive=True).code, "START_FAILED")
         self.start.side_effect = None
         with patch.object(services, "TIMEOUT", 0):
-            self.assertEqual(services.start_strategy("example").code, "TIMEOUT")
+            self.assertEqual(services.start_strategy("example", passive=True).code, "TIMEOUT")
         self.assertEqual(registry.current("example")["state"], "FAILED")
         self.assertEqual(len(services.list_instances().records), 2)
 
@@ -173,7 +192,7 @@ class ServiceTests(unittest.TestCase):
             with self.subTest(actual=actual, error=error), patch.object(
                     native, "process_start", return_value=observed, side_effect=error) as clock:
                 self.pid.side_effect = [None, actual]
-                result = services.start_strategy("example")
+                result = services.start_strategy("example", passive=True)
                 self.assertEqual(result.code, "START_FAILED")
                 self.assertEqual(result.records[0]["state"], "FAILED")
                 self.assertEqual(result.message, registry.current("example")["exit_detail"])
@@ -204,7 +223,7 @@ class ServiceTests(unittest.TestCase):
 
         with patch.object(services.time, "sleep", side_effect=publish), patch.object(
                 native, "process_start", return_value="expected"):
-            reply = services.start_strategy("example")
+            reply = services.start_strategy("example", passive=True)
         self.assertEqual(reply.code, "OK", reply)
         self.assertEqual(reply.records[0]["state"], "RUNNING")
 
@@ -303,7 +322,7 @@ class ServiceTests(unittest.TestCase):
                     return_value={"positions.shares.is_flat": True, "market.ask": 499}) as snapshot,
               patch.object(registry, "observe", side_effect=capture),
               patch.object(worker, "running_live", side_effect=AssertionError),
-              patch.object(worker, "SimulatedRunner", side_effect=AssertionError)):
+              patch("tradeplans.execution.simulation.SimulatedRunner", side_effect=AssertionError)):
             try:
                 result = services.start_strategy("example", passive=True)
                 self.assertEqual(result.code, "OK", result)

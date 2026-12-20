@@ -35,9 +35,13 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                     reply = await client.call_tool(tool, {key: "abc", "submit": True})
                     self.assertEqual(reply.structured_content["code"], "PERMISSION_DENIED")
                     method.assert_not_called()
-                    await client.call_tool(tool, {key: "abc"})
+                    reply = await client.call_tool(tool, {key: "abc"})
                     if tool == "start_strategy":
-                        method.assert_called_once_with("abc", False, passive=False)
+                        self.assertEqual(reply.structured_content["code"], "INVALID_STATE")
+                        method.assert_not_called()
+                        with patch("tradeplans.mcp.server._allow_live", True):
+                            await client.call_tool(tool, {key: "abc", "submit": True})
+                        method.assert_called_once_with("abc", True, passive=False)
                     else:
                         method.assert_called_once_with("abc", False)
 
