@@ -47,7 +47,14 @@ def execute(name, stop):
     if len(rows) != 1:
         return
     row = rows[0]
-    if not registry.transition(row, "BOOTING", pid=os.getpid(), process_started_at=native.process_start(os.getpid())):
+    pid = os.getpid()
+    try:
+        started = native.process_start(pid)
+    except Exception as exc:
+        detail = f"Worker creation time query failed for PID {pid}: {native.error_label(exc)}"
+        registry.transition(row, "FAILED", pid=pid, exit_detail=detail)
+        raise
+    if not registry.transition(row, "BOOTING", pid=pid, process_started_at=started):
         return
 
     def latest():

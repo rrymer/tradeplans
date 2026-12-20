@@ -1,7 +1,7 @@
 """On-demand native services. The operating system owns process lifetimes."""
 import base64
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -104,14 +104,43 @@ def start(name):
         _run("systemctl", "--user", "start", name + ".service")
 
 
+def _filetime_utc(ticks):
+    # Keep all seven fractional digits, including for existing PowerShell records.
+    seconds, fraction = divmod(ticks, 10_000_000)
+    stamp = datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds)
+    return f"{stamp:%Y-%m-%dT%H:%M:%S}.{fraction:07d}Z"
+
+
+def _windows_process_start(pid):
+    import ctypes as c
+    from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [DWORD, BOOL, DWORD]
+    kernel.OpenProcess.restype = HANDLE
+    kernel.GetProcessTimes.argtypes = [HANDLE] + [c.POINTER(FILETIME)] * 4
+    kernel.GetProcessTimes.restype = BOOL
+    kernel.CloseHandle.argtypes = [HANDLE]
+    kernel.CloseHandle.restype = BOOL
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    try:
+        created, exited, system, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+        if not kernel.GetProcessTimes(handle, c.byref(created), c.byref(exited),
+                                      c.byref(system), c.byref(user)):
+            raise c.WinError(c.get_last_error())
+        return _filetime_utc((created.dwHighDateTime << 32) | created.dwLowDateTime)
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def process_start(pid):
     """Read creation time from the OS, independently of the service database."""
     if not isinstance(pid, int) or pid <= 0:
         raise ValueError("Invalid worker PID")
     if sys.platform == "win32":
-        command = (f"[System.Diagnostics.Process]::GetProcessById({pid})"
-                   ".StartTime.ToUniversalTime().ToString('o')")
-        return _run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command).stdout.strip()
+        return _windows_process_start(pid)
     value = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], check=True,
                            capture_output=True, text=True, timeout=5,
                            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"}).stdout.strip()
@@ -122,10 +151,38 @@ def process_start(pid):
                     tzinfo=timezone.utc).isoformat()
 
 
+def error_label(exc):
+    """Never put raw subprocess arguments or exception text in a service record."""
+    for field in ("winerror", "errno", "returncode"):
+        code = getattr(exc, field, None)
+        if isinstance(code, int):
+            return f"{type(exc).__name__} ({field}={code})"
+    return type(exc).__name__
+
+
+def verification_error(row):
+    """Return a specific reason if the manager and worker disagree."""
+    expected = row["pid"]
+    started = row["process_started_at"]
+    try:
+        actual = pid(row["service_name"])
+    except Exception as exc:
+        return f"Service PID query failed for expected PID {expected}: {error_label(exc)}"
+    if not actual:
+        return f"Service has no active PID (expected {expected})"
+    if actual != expected:
+        return f"Service PID mismatch: expected {expected}, observed {actual}"
+    try:
+        observed = process_start(actual)
+    except Exception as exc:
+        return f"Creation time query failed for PID {actual} (expected {started}): {error_label(exc)}"
+    if not observed or observed != started:
+        return f"Creation time mismatch for PID {actual}: expected {started}, observed {observed}"
+    return None
+
+
 def verified(row):
-    actual = pid(row["service_name"])
-    return bool(actual and actual == row["pid"] and
-                row["process_started_at"] == process_start(actual))
+    return verification_error(row) is None
 
 
 def pid(name):

@@ -165,33 +165,43 @@ def _launch(key, submit, resume=None):
             return _result(row, "INVALID_DEFINITION", "Installed YAML changed")
         row = registry.prepare(row, submit, resume is not None)
         failure = "START_FAILED"
+        detail = "Service start interrupted"
+        stage = "Service start"
         try:
             native.start(row["service_name"])
             deadline = time.monotonic() + TIMEOUT
             while time.monotonic() < deadline:
                 row = registry.current(key)
+                stage = f"Waiting for worker in {row['state']}"
                 if row["state"] == "READY":
-                    if not native.verified(row):
+                    reason = native.verification_error(row)
+                    if reason:
+                        detail = reason
                         break
                     if registry.transition(row, "RUNNING"):
                         return _result(registry.current(key))
                 if row["state"] not in ACTIVE:
-                    return _result(row, "START_FAILED")
-                if row["state"] == "STARTING" and not native.pid(row["service_name"]):
-                    break
+                    return _result(row, failure, row["exit_detail"] or f"Worker entered {row['state']}")
+                # A demand-start service may not have a PID yet. Only READY
+                # permits execution, and the startup deadline still applies.
                 time.sleep(.1)
             else:
                 raise TimeoutError
         except (TimeoutError, subprocess.TimeoutExpired):
             failure = "TIMEOUT"
-        except (RuntimeError, subprocess.CalledProcessError):
-            pass
+            detail = f"Startup timed out in {row['state']}"
+        except PermissionError as exc:
+            failure = "PERMISSION_DENIED"
+            detail = f"{stage} denied: {native.error_label(exc)}"
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            detail = f"{stage} failed: {native.error_label(exc)}"
         finally:
-            # Disarm incomplete requests even if the manager timed out.
+            # Preserve a more specific failure already recorded by the worker.
             last = registry.current(key)
             if last["state"] in {"STARTING", "BOOTING", "READY"}:
-                registry.transition(last, "FAILED", exit_detail="Startup not verified")
-        return _result(registry.current(key), failure, "Startup not verified")
+                registry.transition(last, "FAILED", exit_detail=detail)
+        last = registry.current(key)
+        return _result(last, failure, last["exit_detail"] or detail)
 
 
 @_boundary

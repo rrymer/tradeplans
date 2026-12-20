@@ -101,6 +101,72 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(registry.current("example")["state"], "FAILED")
         self.assertEqual(len(services.list_instances().records), 2)
 
+    def test_startup_identity_failures_are_specific_and_persisted(self):
+        self.register()
+        expected = "2026-12-20T02:30:30.6514003Z"
+        observed = "2026-12-20T02:30:30.6514004Z"
+
+        def ready(name):
+            registry.transition(registry.current("example"), "READY", pid=7516,
+                                process_started_at=expected)
+
+        self.start.side_effect = ready
+        cases = (
+            (None, None, ["no active PID", "7516"]),
+            (8111, None, ["PID mismatch", "7516", "8111"]),
+            (7516, None, ["Creation time mismatch", "7516", expected, observed]),
+            (7516, PermissionError("private"), ["Creation time query failed", "7516", "PermissionError"]),
+            (RuntimeError("private"), None, ["Service PID query failed", "7516", "RuntimeError"]),
+        )
+        for actual, error, fragments in cases:
+            with self.subTest(actual=actual, error=error), patch.object(
+                    native, "process_start", return_value=observed, side_effect=error) as clock:
+                self.pid.side_effect = [None, actual]
+                result = services.start_strategy("example")
+                self.assertEqual(result.code, "START_FAILED")
+                self.assertEqual(result.records[0]["state"], "FAILED")
+                self.assertEqual(result.message, registry.current("example")["exit_detail"])
+                self.assertNotIn("private", result.message)
+                for fragment in fragments:
+                    self.assertIn(fragment, result.message)
+                if actual != 7516:
+                    clock.assert_not_called()
+
+    def test_worker_time_query_failure_before_booting(self):
+        row = registry.prepare(self.register(), False, False)
+        with patch.object(native, "process_start", side_effect=PermissionError("private")):
+            with self.assertRaises(PermissionError):
+                worker.execute(row["service_name"], threading.Event())
+        last = registry.current("example")
+        self.assertEqual(last["state"], "FAILED")
+        self.assertIn("Worker creation time query failed", last["exit_detail"])
+        self.assertNotIn("private", last["exit_detail"])
+
+    def test_delayed_pid_waits_for_ready(self):
+        self.register()
+        self.pid.side_effect = [None, None, 7516]
+
+        def publish(_):
+            registry.transition(registry.current("example"), "READY", pid=7516,
+                                process_started_at="expected")
+            self.pid.side_effect = [7516]
+
+        with patch.object(services.time, "sleep", side_effect=publish), patch.object(
+                native, "process_start", return_value="expected"):
+            reply = services.start_strategy("example")
+        self.assertEqual(reply.code, "OK", reply)
+        self.assertEqual(reply.records[0]["state"], "RUNNING")
+
+    def test_filetime_preserves_windows_precision(self):
+        self.assertEqual(native._filetime_utc(116444736000000001), "1970-01-01T00:00:00.0000001Z")
+
+    @unittest.skipUnless(os.name == "nt", "Windows process identity")
+    def test_get_process_times_without_shell(self):
+        with patch.object(native, "_run", side_effect=AssertionError):
+            stamp = native.process_start(os.getpid())
+            self.assertRegex(stamp, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$")
+            self.assertEqual(native.process_start(os.getpid()), stamp)
+
     def test_stale_pid_never_stopped(self):
         row = registry.prepare(self.register(), False, False)
         registry.transition(row, "RUNNING", pid=123)
