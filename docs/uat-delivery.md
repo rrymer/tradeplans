@@ -95,6 +95,169 @@ unset/disabled by default; enabling it is not a security boundary.
 The workflow uses the short-lived read-only Actions token; no personal
 access token, signing key or brokerage credential is required.
 
+## Windows runner bootstrap and troubleshooting
+
+Provision the dedicated runner service as described in
+[deploy-runner.md](deploy-runner.md). The examples below use sibling runner,
+delivery and UAT directories under the operator's profile; substitute your
+actual paths. Perform this setup on the isolated UAT host described in the
+trust boundary above, not on a live trading host.
+
+### Register and validate the runner
+
+In repository Settings > Actions > General, require approval for all
+external contributor workflows where available. This is additional
+defense, not a substitute for runner-level restrictions or isolation.
+In Settings > Actions > Runners, select the intended Windows runner and
+add the custom label `tradeplans-uat-delivery`. Alternatively, use the
+operator's authenticated GitHub CLI with repository administration access:
+
+```powershell
+gh api repos/rrymer/tradeplans/actions/runners --jq '.runners[] | {id,name,status,busy,labels:[.labels[].name]}'
+$runnerId = Read-Host "Runner ID"
+gh api --method POST "repos/rrymer/tradeplans/actions/runners/$runnerId/labels" -f "labels[]=tradeplans-uat-delivery"
+gh api "repos/rrymer/tradeplans/actions/runners/$runnerId/labels" --jq '.labels[].name'
+```
+
+Use POST to add the label without replacing existing custom labels.
+The runner needs all four labels: `self-hosted`, `Windows`, `X64` and
+`tradeplans-uat-delivery`. Adding a label in GitHub needs no service
+restart or local re-registration. Labels are scheduling selectors only.
+
+### Windows permissions
+
+The runner listener needs to enumerate its own directory **and each
+ancestor directory**. A service can report RUNNING while the listener
+fails before connecting to GitHub. If the diagnostics report access denied
+to a parent, grant only folder-level read/execute on the necessary ancestors.
+For example, from the elevated operator shell:
+
+```powershell
+$account = "$env:COMPUTERNAME\TradePlansRunner"
+$root = "$env:USERPROFILE\tradeplans"
+$runnerDir = "$root\actions-runner"
+$delivery = "$root\delivery"
+$uat = "$root\UAT"
+
+icacls "$env:USERPROFILE" /grant:r "${account}:(RX)"
+icacls "$root" /grant:r "${account}:(RX)"
+```
+
+These grants intentionally omit inheritance flags and recursive application;
+they permit listing the directories, not reading all files in the operator's
+profile. Verify that the other ancestors are accessible and inspect existing
+and inherited ACLs separately. The runner needs Modify access to its own
+dedicated runner installation/workspace (including diagnostics and temporary
+directories), not to the protected delivery tools, UAT root or operator
+profile. If not already granted during runner setup:
+
+```powershell
+icacls "$runnerDir" /grant:r "${account}:(OI)(CI)M"
+```
+
+The service host also needs read/execute access to its base Python and imported
+packages. An environment-local interpreter under an operator-controlled
+directory avoids a shared machine-wide installation or dependence on a
+user-private AppData Python. Verify that the venv actually uses that interpreter;
+moving a venv or changing Python can require service reprovisioning. Never
+grant broad access to AppData or the entire UAT environment to fix imports.
+
+### PowerShell execution policy
+
+The workflow uses Windows PowerShell (`powershell.exe`), which must be
+able to execute locally generated job scripts in the runner's temporary
+directory. The error "running scripts is disabled on this system" occurs
+before the delivery script itself starts. Configure only the runner
+identity, not the entire machine or the interactive operator:
+
+```powershell
+runas /user:"$env:COMPUTERNAME\TradePlansRunner" "powershell.exe -NoProfile"
+```
+
+In the resulting Windows PowerShell session, verify the identity first:
+
+```powershell
+whoami
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
+Get-ExecutionPolicy -List
+Get-ExecutionPolicy
+```
+
+`RemoteSigned` permits locally generated unsigned scripts while requiring
+signatures for scripts marked as remote. If Group Policy overrides the user
+setting, resolve it with the system administrator; do not bypass it.
+Execution policy is not an isolation boundary. If interactive logon is
+unavailable for the service identity, configure its user-scoped policy via
+the approved provisioning process rather than granting extra logon rights.
+
+### Protect the local verifier and GitHub CLI
+
+A user-level GitHub CLI installation may resolve into a private AppData
+directory that the runner cannot access. A workflow error from `Test-Path`
+mentioning `gh.exe` and access denied is a path/ACL problem, not an
+artifact integrity failure. Instead of granting the runner access to
+AppData, install a trusted standalone Windows `gh.exe` in the
+operator-controlled delivery directory alongside the reviewed verifier.
+For an existing trusted installation, copy the actual executable (not a
+shell shim or app alias):
+
+```powershell
+$gh = (Get-Command gh.exe -CommandType Application).Source
+# Inspect $gh and resolve any link/shim to its trusted actual executable first.
+Copy-Item -LiteralPath $gh -Destination "$delivery\gh.exe"
+icacls "$delivery" /grant:r "${account}:(OI)(CI)RX"
+& "$delivery\gh.exe" --version
+```
+
+Check that existing child ACLs do not prevent execution or grant unwanted
+write access. The runner must not be able to replace or modify the
+verifier, interpreter, GitHub CLI or their parent directories. Update
+these tools through the operator's reviewed provisioning process, not an
+Actions job. Set `TRADEPLANS_DELIVERY_GH` to the absolute path of the
+protected copy. Do **not** authenticate GitHub CLI as the runner; the job
+supplies its own short-lived `GH_TOKEN`.
+
+Validate the configured absolute paths and interpreter/CLI execution
+under the actual runner identity, including access to the dedicated inbox.
+Do not test with the operator's credentials or against brokerage resources.
+
+### Diagnose a queued or failed job
+
+```powershell
+tradeplans-deploy runner status
+gh api repos/rrymer/tradeplans/actions/runners --jq '.runners[] | {id,name,status,busy,labels:[.labels[].name]}'
+Get-ChildItem "$runnerDir\_diag\Runner_*.log" |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1 |
+    Get-Content -Tail 60
+```
+
+- Authorization succeeds but staging is **skipped**: check eligibility and
+  the repository-level enable variable. Rerun all jobs after correcting an
+  enable/configuration issue.
+- Staging is **queued**: check environment approval, runner status, exact
+  required labels and whether the runner is busy. A Windows service marked
+  RUNNING is not proof of GitHub connectivity.
+- Runner is **offline**: check listener logs for permission or connection
+  errors. A healthy listener connects to GitHub and listens for jobs.
+  Restart only the idle runner service if necessary after fixing the cause.
+- Job fails before invoking Python: check Windows PowerShell's effective
+  execution policy and runner access to all four configured paths. After
+  repairing the issue, use **Re-run failed jobs** on the original delivery
+  run. No new release or build is needed while the original source
+  run/artifact remains eligible and retained.
+- Verification fails: investigate rather than downgrading verification
+  or installing a partially staged bundle.
+
+A successful retry against an existing identical verified bundle reports
+"already staged"; this is expected and does not install or overwrite the
+wheel. Confirm that the workflow's source run/attempt and staged directory
+correspond to the intended release, not the delivery workflow's rerun attempt.
+
+References: [GitHub runner labels](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/apply-labels),
+[Windows icacls](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls),
+[Windows PowerShell execution policies](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1).
+
 ## Publish and verify
 
 Publish a new immutable GitHub prerelease with a tag exactly matching
