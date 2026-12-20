@@ -218,6 +218,35 @@ and records. Check code even on a successful MCP transport response. OK on
 start means the worker initialized and its PID and creation time were verified.
 Inspect status after TIMEOUT or failure before attempting another command.
 
+### Journal and recovery tools
+
+Use the full execution instance ID for recovery. A strategy ID or a unique
+prefix will fail. These tools use the server's configured database. Passive
+monitors have no execution journal. Check their latest observation with
+`get_instance`.
+
+| MCP tool | Behavior |
+| --- | --- |
+| `journal_status(instance_id)` | Read the current step, suspension and abandonment flags, latest sequence, owned legs and unresolved invocations with linked order IDs if available. |
+| `tail_journal(instance_id, lines=20, after=None)` | Return the most recent committed events in chronological order. Omit the instance ID to read across all instances. |
+| `reconcile_strategy(instance_id)` | Check a linked order with Schwab. If terminal, record the result and fill projection locally and leave execution suspended. An unlinked reservation requires manual review. |
+| `abandon_strategy(instance_id, reason)` | Permanently retire an instance, release its local ownership and record the reason and released legs. Any unresolved invocation blocks abandonment. The installation and journal history remain. |
+
+Journal reads work during execution without credentials. Tail returns 1–100
+events per request, or fewer when exhausted. To follow a single instance,
+pass the last returned `sequence` as `after`. Across all instances use
+`journal_cursor` instead. Start a new global cursor after database replacement
+or VACUUM. Set `after=0` to page from the beginning. MCP omits raw order
+payloads and broker snapshots. For a continuous local stream use
+`tradeplans db tail INSTANCE_ID --follow`.
+
+Stop execution before recovery. Both recovery tools verify the configured
+Schwab account and take the journal execution lock. They change local records
+even when `--allow-live` is off. Neither submits or cancels orders, liquidates
+holdings, or restarts a strategy. Request abandonment explicitly and only
+after reviewing outstanding positions. The optional reason defaults to
+`Operator requested abandonment`.
+
 ### Chat client instructions
 
 Keep lookup and execution in separate user requests. Reject any management
@@ -912,7 +941,7 @@ uv run tradeplans strategy run plan.yaml --submit --resume INSTANCE_ID --once
 
 The first command starts a fresh durable instance and evaluates one update. The resume command restores an existing clean rule boundary, checks the exact YAML hash and reconciles account holdings. Listing is offline and sorts unfinished runs first, newest activity first within each group; unique instance ID prefixes are accepted for resume. Without `--once`, live mode polls until completion, suspension or interruption. The live flag authorizes real orders if a CLOSE rule triggers.
 
-`ADOPT` claims a specified quantity of existing long equity shares or single-leg standard long equity option contracts. It does not buy, sell, cancel, or move securities at Schwab. `account.positions.<alias>.quantity` reports the matching account holding; `positions.<alias>.quantity` reports this instance's attributed quantity. Claims are persistent in SQLite. Do not manually trade the same instruments during management; aggregate holdings cannot establish individual lot attribution. There is no ownership-release or abandonment command yet. Test with mocks or an isolated database before adopting real holdings.
+`ADOPT` claims a specified quantity of existing long equity shares or single-leg standard long equity option contracts. It does not buy, sell, cancel, or move securities at Schwab. `account.positions.<alias>.quantity` reports the matching account holding; `positions.<alias>.quantity` reports this instance's attributed quantity. Claims are persistent in SQLite. Do not manually trade the same instruments during management; aggregate holdings cannot establish individual lot attribution. Use `strategy abandon INSTANCE_ID` to permanently release local ownership after reviewing the journal. Test with mocks or an isolated database before adopting real holdings.
 
 ### Independent live processes
 

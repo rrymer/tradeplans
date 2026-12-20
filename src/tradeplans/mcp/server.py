@@ -92,6 +92,45 @@ def remove_strategy(strategy_id: str) -> Result:
     return services.remove_strategy(strategy_id)
 
 
+@server.tool(annotations=_read)
+def journal_status(instance_id: str) -> Result:
+    """Inspect an exact durable instance's owned legs, unresolved orders and latest sequence."""
+    return services.journal_status(instance_id)
+
+
+@server.tool(annotations=_read)
+def tail_journal(
+    instance_id: str | None = None,
+    lines: Annotated[int, Field(strict=True, ge=1, le=100)] = 20,
+    after: Annotated[int, Field(strict=True, ge=0, lt=2**63)] | None = None,
+) -> Result:
+    """Read recent committed events, oldest first. Omit instance_id for all instances.
+
+    For subsequent pages pass the last sequence (one exact instance) or
+    journal_cursor (all instances) as after. Raw broker bodies are omitted.
+    """
+    return services.tail_journal(instance_id, lines=lines, after=after)
+
+
+@server.tool(annotations=_write)
+def abandon_strategy(instance_id: str, reason: str = "Operator requested abandonment") -> Result:
+    """Permanently retire the exact user-supplied instance and release all its local claims.
+
+    Requires explicit abandonment. Never cancels orders or closes positions.
+    Unresolved reservations block abandonment.
+    """
+    return services.abandon_strategy(instance_id, reason)
+
+
+@server.tool(annotations=_write)
+def reconcile_strategy(instance_id: str) -> Result:
+    """Resolve a linked terminal order for the exact user-supplied instance.
+
+    Read Schwab and update the local journal. Never submit, cancel or resume.
+    """
+    return services.reconcile_strategy(instance_id)
+
+
 def main():
     global _allow_live
     parser = argparse.ArgumentParser(description=__doc__)

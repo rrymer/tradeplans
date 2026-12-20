@@ -10,7 +10,7 @@ import time
 
 from tradeplans.execution.live import _load
 from tradeplans.locks import file_lock, lock_path
-from tradeplans.store import database, instances
+from tradeplans.store import database, instances, journal_reader
 from . import native, pool, registry
 from contextlib import nullcontext
 
@@ -319,3 +319,71 @@ def service_status():
     free = sum(slot["available"] for slot in records)
     total = sum(slot["state"] != "MISSING" for slot in records)
     return Result("OK", f"{free} available of {total} provisioned", records)
+
+
+@_boundary
+def journal_status(instance_id: str) -> Result:
+    return _result(journal_reader.journal_status(instance_id))
+
+
+@_boundary
+def tail_journal(instance_id=None, *, lines=20, after=None) -> Result:
+    if type(lines) is not int or not 1 <= lines <= 100:
+        return Result("INVALID_ARGUMENT", "Specify 1 to 100 events")
+    if after is not None and (type(after) is not int or not 0 <= after < 2**63):
+        return Result("INVALID_ARGUMENT", "Invalid journal cursor")
+    if instance_id is not None and journal_reader.journal_status(instance_id) is None:
+        return _result(None)
+    if not database.default_db_path().exists():
+        return Result("OK")
+    events = journal_reader.read_events(instance_id, lines=lines, after=after, batch_size=lines)
+    # Raw broker responses and request bodies stay in the local journal.
+    for event in events:
+        for key in ("snapshot", "payload"):
+            event["data"].pop(key, None)
+    return Result("OK", records=events)
+
+
+def _journal_action(instance_id, *, reason=None):
+    from tradeplans.brokers.schwab import api, auth
+    from tradeplans.brokers.schwab.transport import SchwabHTTPTransport
+    from tradeplans.store.journal import JournalError, SQLiteJournal
+
+    summary = journal_reader.journal_status(instance_id)
+    if summary is None:
+        return _result(None)
+    assignment = registry.instance(instance_id)
+    guard = _lock(assignment["strategy_id"]) if assignment else nullcontext()
+    with guard:
+        if assignment:
+            row = registry.instance(instance_id)
+            if row["current"] and row["state"] in ACTIVE and native.pid(row["service_name"]):
+                return _result(row, "INVALID_STATE", "Stop the running instance first")
+        try:
+            account = api.account_numbers()
+            with SQLiteJournal(instance_id, summary["definition_hash"], account) as journal:
+                if reason is not None:
+                    event = journal.abandon(reason=reason)
+                    return _result(dict(instance_id=instance_id, status="Abandoned",
+                                        released_legs=event.data["released_legs"], sequence=event.sequence),
+                                   message="Local ownership released. No orders canceled or positions liquidated.")
+                event = journal.reconcile_order(SchwabHTTPTransport(account))
+                return _result(dict(instance_id=instance_id, status="Suspended", sequence=event.sequence,
+                                    order_id=event.data["order_id"], order_status=event.data["status"]),
+                               message="Order reconciled. Execution remains suspended.")
+        except JournalError as exc:
+            return Result("INVALID_STATE", str(exc))
+        except (api.SchwabAPIError, auth.AuthError) as exc:
+            return Result("BROKER_ERROR", type(exc).__name__)
+
+
+@_boundary
+def abandon_strategy(instance_id, reason="Operator requested abandonment") -> Result:
+    if not isinstance(reason, str) or not reason.strip():
+        return Result("INVALID_ARGUMENT", "Abandonment reason required")
+    return _journal_action(instance_id, reason=reason)
+
+
+@_boundary
+def reconcile_strategy(instance_id) -> Result:
+    return _journal_action(instance_id)
