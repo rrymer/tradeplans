@@ -4,6 +4,9 @@ from importlib.util import find_spec
 import os
 from pathlib import Path
 import socket
+import ssl
+import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -12,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import yaml
 
-from tradeplans_deploy import cli
+from tradeplans_deploy import cli, loopback_tls
 from tradeplans_deploy.tunnel import config, service_host
 
 MCP_NAME = "tradeplans-mcp-" + "a" * 24
@@ -31,7 +34,7 @@ class TunnelConfigTests(unittest.TestCase):
                               "tunnel_id": "tunnel_" + "b" * 32,
                               "api_key": "file:" + str(self.key)},
             "health": {"listen_addr": "127.0.0.1:8080"},
-            "mcp": {"server_urls": [{"channel": "main", "url": "http://127.0.0.1:8000/mcp"}]},
+            "mcp": {"server_urls": [{"channel": "main", "url": "https://127.0.0.1:8000/mcp"}]},
         }
         self.write_profile()
 
@@ -51,6 +54,13 @@ class TunnelConfigTests(unittest.TestCase):
         self.assertEqual(args[:3], ["run", "--profile-file", str(self.profile)])
         self.assertIn("--log.http-raw-unsafe=false", args)
         self.assertNotIn(str(self.key), args)
+        for flag, filename in [("--ca-bundle", "ca.crt"), ("--mcp.client-cert", "client.crt"),
+                               ("--mcp.client-key", "client.key")]:
+            self.assertEqual(args[args.index(flag) + 1], str(loopback_tls.ROOT / filename))
+        self.data["mcp"]["server_urls"][0]["url"] = "http://127.0.0.1:8000/mcp"
+        self.write_profile()
+        with self.assertRaises(ValueError):
+            config.validate_profile(self.profile, 8000)
 
     def test_reject_unsafe_profiles_without_echoing_secret(self):
         for bad in ("fake-literal-key", "env:CONTROL_PLANE_API_KEY", "file:relative"):
@@ -81,7 +91,8 @@ class TunnelConfigTests(unittest.TestCase):
             order.attach_mock(run, "run")
             check = MagicMock()
             service_host.run_tunnel(self.exe, self.profile, 8000, 8080, "warn", stop, ready, check_key=check)
-            check.assert_called_once_with(self.key)
+            self.assertEqual([c.args[0] for c in check.call_args_list],
+                             [self.key, loopback_tls.ROOT / "client.key"])
             self.assertEqual([c[0] for c in order.mock_calls], ["wait", "run"])
             self.assertTrue(run.call_args.kwargs["probe"]())
             self.assertNotIn("CONTROL_PLANE_API_KEY", run.call_args.kwargs["environment"])
@@ -125,6 +136,23 @@ class TunnelConfigTests(unittest.TestCase):
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_local_mcp_discovery(self):
         from tradeplans_deploy.mcp.service_host import serve_http
+        if not shutil.which("openssl"):
+            self.skipTest("OpenSSL executable required")
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(loopback_tls, "ROOT", root))
+
+        def run(*args):
+            subprocess.run(["openssl", *args], cwd=root, check=True, capture_output=True)
+
+        run("req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "2",
+            "-subj", "/CN=Test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+            "-keyout", "ca.key", "-out", "ca.crt")
+        for role in ("server", "client"):
+            run("req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=" + role,
+                "-keyout", role + ".key", "-out", role + ".csr")
+            (root / "ext").write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=" + role + "Auth\n")
+            run("x509", "-req", "-in", role + ".csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+                "-CAcreateserial", "-extfile", "ext", "-out", role + ".crt")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -132,6 +160,18 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(serve_http(port, False, stop, started.set))
         try:
             await asyncio.wait_for(started.wait(), 5)
+            self.assertTrue(await service_host.mcp_ready(port))
+            import httpx2
+            no_cert = ssl.create_default_context(cafile=str(root / "ca.crt"))
+            wrong_ca = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            wrong_ca.load_cert_chain(root / "client.crt", root / "client.key")
+            invalid_client = ssl.create_default_context(cafile=str(root / "ca.crt"))
+            invalid_client.load_cert_chain(root / "server.crt", root / "server.key")
+            for scheme, context in [("https", no_cert), ("https", wrong_ca),
+                                    ("https", invalid_client), ("http", True)]:
+                async with httpx2.AsyncClient(verify=context, trust_env=False, timeout=3) as client:
+                    with self.assertRaises(httpx2.TransportError):
+                        await client.get(f"{scheme}://127.0.0.1:{port}/mcp")
             self.assertTrue(await service_host.mcp_ready(port))
         finally:
             stop.set()
