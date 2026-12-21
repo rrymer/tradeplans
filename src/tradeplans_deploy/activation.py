@@ -180,9 +180,6 @@ def add_parser(commands):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
-    activate = commands.add_parser("activate-next", help="Discover and activate an authorized idle UAT strategy release")
-    for name in ("releases", "inbox", "db", "base-python", "uv", "gh"):
-        activate.add_argument("--" + name, required=True)
 
 
 def cli(args):
@@ -190,11 +187,6 @@ def cli(args):
         delivery.require(sys.platform == "win32", "Candidate preparation currently requires Windows")
         delivery.require(bool(os.environ.get("GH_TOKEN")), "A read-only GH_TOKEN is required")
         gh = delivery.GitHub(str(executable(args.gh)))
-        if args.command == "activate-next":
-            result = activate_next(gh, releases=args.releases, inbox=args.inbox, db=args.db,
-                                   base_python=args.base_python, uv=args.uv)
-            print(json.dumps(result, indent=2))
-            return 0
         result, state = prepare(gh, args.run_id, args.attempt, releases=args.releases,
                                 active_version=args.active_version, active_packages=args.active_packages,
                                 base_python=args.base_python, uv=args.uv)
@@ -242,108 +234,3 @@ def snapshot_services(db, pointer, base_python):
         return all(row["CurrentState"] == scm.SERVICE_STOPPED for row in members)
     finally:
         scm.CloseServiceHandle(manager)
-
-
-def discover(gh, inbox, active_version, attempts):
-    # Bound the number of untrusted directory entries to avoid unbounded API calls.
-    candidates = []
-    from itertools import islice
-    entries = list(islice(directory(inbox).iterdir(), 257))
-    delivery.require(len(entries) <= 256, "Too many inbox entries; archive old deliveries")
-    for entry in entries:
-        match = DELIVERY_NAME.fullmatch(entry.name)
-        if not match:
-            continue
-        release_id, run_id, attempt = map(int, match.groups())
-        record = attempts / f"{release_id}.json"
-        if record.exists():
-            state = json.loads(delivery.safe_path(record).read_text(encoding="ascii"))
-            if state.get("state") != "prepared" or state.get("run_id") != run_id or state.get("attempt") != attempt:
-                continue
-        try:
-            release = delivery.inspect_release(gh.api, run_id, attempt)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            # Untrusted or expired inbox notifications never authorize an install.
-            continue
-        if (release is not None and release.release_id == release_id
-                and entry.name == release.directory
-                and version_key(release.version) > version_key(active_version)):
-            candidates.append(release)
-    return max(candidates, key=lambda r: (version_key(r.version), r.release_id), default=None)
-
-
-def activate_next(gh, *, releases, inbox, db, base_python, uv,
-                  snapshot=snapshot_services, prepare_candidate=prepare):
-    """One scheduled invocation; switch only idle strategy workers, never MCP/tunnel."""
-    from tradeplans.strategy_release import (atomic_text, current_packages, package_version,
-                                             pool_lock, select_release)
-    releases = directory(releases)
-    inbox = directory(inbox)
-    db = delivery.safe_path(db)
-    base_python, uv = executable(base_python), executable(uv)
-    delivery.require(inbox.name.lower() == "incoming" and not releases.is_relative_to(inbox)
-                     and not inbox.is_relative_to(releases), "Release root must be separate from runner inbox")
-    pointer = releases / "current"
-    attempts = releases / "attempts"
-    with file_lock(releases / ".activation.lock"):
-        attempts.mkdir(exist_ok=True)
-        directory(attempts)
-        active = current_packages(pointer)
-        active_version = package_version(active)
-        release = discover(gh, inbox, active_version, attempts)
-        if release is None:
-            return {"state": "idle", "version": active_version}
-        expected = identity(release)
-        record = attempts / f"{release.release_id}.json"
-        def mark(state):
-            atomic_text(record, json.dumps({**expected, "state": state}, sort_keys=True))
-        # Hold the same environment-scoped lock used by strategy start/provision.
-        # Do not hold it over network downloads and environment preparation.
-        try:
-            with pool_lock(db, timeout=0):
-                if not snapshot(db, pointer, base_python):
-                    return {"state": "deferred", "version": active_version, "target": release.version}
-        except LockBusy:
-            return {"state": "deferred", "version": active_version, "target": release.version}
-        except Exception:
-            mark("failed")
-            raise
-        if record.exists():
-            previous = json.loads(delivery.safe_path(record).read_text(encoding="ascii"))
-            delivery.require(previous == {**expected, "state": "prepared"}, "Prepared release identity changed")
-        else:
-            # An interruption after this marker is intentionally not retried.
-            mark("preparing")
-        try:
-            result, _ = prepare_candidate(gh, release.run_id, release.attempt, releases=releases,
-                                          active_version=active_version, active_packages=active,
-                                          base_python=base_python, uv=uv)
-            delivery.require(result == expected, "Prepared release identity changed")
-            mark("prepared")
-            # Final authorization check outside the maintenance lock.
-            delivery.require(delivery.inspect_release(gh.api, release.run_id, release.attempt) == release,
-                             "Release authorization changed before activation")
-            candidate = releases / release.directory
-            ready = delivery.safe_path(candidate / "ready.json")
-            delivery.require(json.loads(ready.read_text(encoding="utf-8")) == expected,
-                             "Missing or mismatched candidate readiness record")
-            from tradeplans.strategy_release import PACKAGES
-            delivery.require(package_version(candidate / PACKAGES) == release.version,
-                             "Prepared strategy version mismatch")
-            try:
-                with pool_lock(db, timeout=0):
-                    delivery.require(current_packages(pointer) == active, "Current strategy release changed")
-                    if not snapshot(db, pointer, base_python):
-                        return {"state": "deferred", "version": active_version, "target": release.version}
-                    mark("activating")
-                    select_release(pointer, candidate)
-            except LockBusy:
-                return {"state": "deferred", "version": active_version, "target": release.version}
-            mark("activated")
-            return {"state": "activated", "version": release.version, "previous": active_version}
-        except Exception:
-            # Never alter the selector on preparation failure. If cutover did
-            # succeed but recording failed, the selector remains authoritative.
-            if current_packages(pointer) == active:
-                mark("failed")
-            raise

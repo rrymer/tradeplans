@@ -110,6 +110,12 @@ def install_strategy(*, strategy_yaml=None, file_path=None):
                     with path.open("xb") as stream:
                         created = True
                         stream.write(source)
+            if pooled:
+                # Invalidate pending cutovers under the same pool lock before assigning.
+                from tradeplans.strategy_release import configured_pointer
+                pointer = configured_pointer()
+                if pointer is not None:
+                    (pointer.parent / "deployment.guard").unlink(missing_ok=True)
             registry.register(key, path, digest, name, installed=pooled)
         except Exception:
             if created:

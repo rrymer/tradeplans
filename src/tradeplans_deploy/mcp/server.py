@@ -163,6 +163,39 @@ def reconcile_strategy(instance_id: str) -> Result:
     return services.reconcile_strategy(instance_id)
 
 
+@server.tool(annotations=_write)
+def approve_release(tag: str, filename: str, sha256: str, manifest: list[str]) -> dict[str, object]:
+    """Prepare only on explicit user request for this exact UAT tag. Never deploy.
+    Supply independently verified release directory/wheel filename, wheel SHA-256
+    and the external approved package path list. Never derive evidence from inbox.
+    """
+    from tradeplans_deploy.integrator.bridge import invoke
+    return invoke("prepare", tag=tag, filename=filename, digest=sha256, manifest=manifest)
+
+
+@server.tool(annotations=_write)
+def deploy_release(tag: str) -> dict[str, object]:
+    """Require a separate explicit deploy command with exact tag after READY_TO_DEPLOY.
+    Switch only the idle unassigned pool. Never start or resume a strategy.
+    """
+    from tradeplans_deploy.integrator.bridge import invoke
+    return invoke("deploy", tag=tag)
+
+
+@server.tool(annotations=_read)
+def release_status(request_id: str | None = None) -> dict[str, object]:
+    """Read one request or recent deployment history and selected strategy version."""
+    from tradeplans_deploy.integrator.bridge import invoke
+    return invoke("status", request_id=request_id)
+
+
+@server.tool(annotations=_write)
+def rollback(version: str) -> dict[str, object]:
+    """Only on explicit rollback to a user-supplied previously deployed version without v."""
+    from tradeplans_deploy.integrator.bridge import invoke
+    return invoke("rollback", tag="v" + version)
+
+
 def main():
     global _allow_live
     parser = argparse.ArgumentParser(description=__doc__)

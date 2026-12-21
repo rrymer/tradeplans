@@ -51,6 +51,14 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.install("other").records[0]["service_name"], self.one)
         self.assertEqual(registry.instance(instance["instance_id"])["strategy_id"], "example")
 
+    def test_assignment_invalidates_pending_cutover(self):
+        guard = self.root / "deployment.guard"
+        guard.write_text("pending")
+        with patch.object(services.pool, "enabled", return_value=True), patch(
+                "tradeplans.strategy_release.configured_pointer", return_value=self.root / "current"):
+            self.assertEqual(self.install().code, "OK")
+        self.assertFalse(guard.exists())
+
     def test_racing_installers_cannot_share_slot(self):
         with ThreadPoolExecutor(2) as executor:
             codes = [r.code for r in executor.map(self.install, ["alpha", "beta"])]

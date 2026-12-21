@@ -16,7 +16,7 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({tool.name for tool in tools.tools}, {
                 "list_strategies", "list_instances", "get_strategy", "get_instance",
                 "install_strategy", "start_strategy", "stop_strategy", "resume_strategy",
-                "remove_strategy", "service_status", "strategy_version", "journal_status", "tail_journal",
+                "remove_strategy", "service_status", "strategy_version", "approve_release", "deploy_release", "release_status", "rollback", "journal_status", "tail_journal",
                 "abandon_strategy", "reconcile_strategy", "account_funds", "position_dashboard"})
             with patch.object(services, "strategy_version", return_value=services.Result("OK", "Selected 0.5.0.dev2")) as versions:
                 reply = await client.call_tool("strategy_version", {})

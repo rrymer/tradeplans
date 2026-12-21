@@ -54,7 +54,7 @@ def main():
     def run(ready):
         if native.identity() != owner or name != service_config.service_name():
             raise PermissionError("MCP service identity or environment differs from provisioning")
-        if settings != native.service_settings():
+        if settings != service_config.settings_for_mcp():
             raise ValueError("MCP service settings differ from provisioning")
         asyncio.run(serve_http(port, allow_live, stop, ready))
 
