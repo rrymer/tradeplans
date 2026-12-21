@@ -1,6 +1,110 @@
 # Remote Schwab reauthorization
 
-## One-time Mac setup
+## Existing macOS Apache with Jupyter
+
+Use [httpd-vhosts.conf](httpd-vhosts.conf) for the existing Jupyter and
+Schwab host pair. Run the commands from this directory. This option uses
+the existing native Apache launchd service and certificates. Skip the
+standalone daemon, httpd.conf and certificate generation below. Do not
+start a second Apache instance.
+
+The port 80 Jupyter host and its HTTP and WebSocket proxies are unchanged.
+Its existing Listen 80 scope is independent of the callback. The HTTPS
+listener binds only to 127.0.0.1. No DNS or /etc/hosts change is needed.
+
+### Preflight
+
+Use an approved device. Check the included files, enabled modules, current
+listeners, certificate dates and IP SAN before changing anything.
+
+```sh
+sudo /usr/sbin/httpd -t -D DUMP_INCLUDES
+sudo /usr/sbin/httpd -S
+sudo /usr/sbin/httpd -M
+sudo grep -nEi '^[[:space:]]*(Listen|GlobalLog|CustomLog|TransferLog|Include)[[:space:]]' /etc/apache2/httpd.conf /etc/apache2/extra/*.conf
+sudo lsof -nP -iTCP:443 -sTCP:LISTEN
+openssl x509 -in /private/etc/apache2/certs/cert.pem -noout -dates -text | grep -E 'notBefore|notAfter|IP Address'
+sudo launchctl print system/org.apache.httpd
+```
+
+Confirm the trusted certificate covers IP Address 127.0.0.1. Keep the
+existing private key on the Mac. A missing IP SAN or browser warning
+requires certificate repair before real consent. Check that the main
+configuration includes extra/httpd-vhosts.conf once and enables ssl,
+headers, authz_core, authz_host, log_config, proxy, proxy_http and
+proxy_wstunnel. If needed, uncomment the corresponding native LoadModule
+lines in /etc/apache2/httpd.conf. For example, mod_headers uses
+`LoadModule headers_module libexec/apache2/mod_headers.so` with ServerRoot
+/usr. Preserve the existing Jupyter settings.
+
+Back up each file you change outside the Apache include tree. Stop if a
+command fails. This replacement assumes the two supplied virtual hosts
+are the entire active vhosts file. If other HTTPS sites share port 443,
+review them before narrowing the binding.
+
+```sh
+backup=$(mktemp -d "$HOME/tradeplans-apache.XXXXXXXX")
+echo "$backup"
+sudo cp -p /etc/apache2/httpd.conf /etc/apache2/extra/httpd-vhosts.conf "$backup/"
+```
+
+The supplied vhosts file owns the only `Listen 127.0.0.1:443 https`.
+Remove any other active port 443 Listen directive, including wildcard
+bindings, after backing up its file. Leave port 80 alone. Do not enable
+the sample httpd-ssl.conf for this setup. Check for [GlobalLog](https://httpd.apache.org/docs/2.4/mod/mod_log_config.html#globallog),
+which overrides virtual-host log isolation. Exclude this host from any
+such logging, request tracing or external request capture before use.
+The virtual host overrides normal inherited access logging with a
+status-only sink and discards its own error log.
+
+### Install and validate
+
+```sh
+root=/private/etc/tradeplans-callback
+sudo install -d -o root -g wheel -m 755 "$root" "$root/public"
+sudo install -o root -g wheel -m 644 callback.html "$root/public/callback"
+sudo install -o root -g wheel -m 644 httpd-vhosts.conf /etc/apache2/extra/httpd-vhosts.conf
+sudo /usr/sbin/httpd -t
+sudo /usr/sbin/httpd -t -D TradePlansLocalCLI
+sudo /usr/sbin/httpd -S
+```
+
+Only after both syntax checks pass, fully stop and start Apache for the
+listener change. This briefly interrupts Jupyter connections. If the
+existing org.apache.httpd service already starts at boot, retain it.
+Otherwise enable the native job once, where device policy permits.
+
+```sh
+sudo /usr/sbin/apachectl stop
+sudo launchctl enable system/org.apache.httpd
+sudo /usr/sbin/apachectl start
+sudo lsof -nP -iTCP:443 -sTCP:LISTEN
+/usr/bin/curl --noproxy '*' -fsSI 'https://127.0.0.1/callback?code=demo%2B&state=test'
+/usr/bin/curl --noproxy '*' -sSI https://127.0.0.1/callback/extra
+```
+
+Verify only 127.0.0.1:443, HTTP 200 with text/html, no-store and
+no-referrer on the callback, and rejection of the extra path. In the
+browser open the dummy URL above, verify Copy preserves the full URL,
+the address bar drops the query and reload clears the page. Confirm the
+dummy query is absent from access logs. Check a Jupyter notebook and
+its kernel connection before real use.
+
+### Switch to Mac CLI login or roll back
+
+Both workflows use exactly the same URL. For interactive login on the
+Mac, uncomment `Define TradePlansLocalCLI` in the installed vhosts file,
+run `sudo /usr/sbin/httpd -t && sudo /usr/sbin/apachectl graceful`, then
+start the local CLI login. Comment out the Define and repeat the check
+and graceful reload to restore remote mode. No switch is needed for
+Windows CLI login or routine remote reauthorization.
+
+For rollback restore the saved httpd.conf, httpd-vhosts.conf and any
+other edited includes to their original paths. Check syntax and fully
+stop and start the original service. Retain the original key and cert.
+Continue with [Windows management](#pinned-windows-management-upgrade).
+
+## Alternative setup for a Mac without an existing Apache service
 
 Use only on an approved Mac with native Apache 2.4, SSL support, permission to
 install a system LaunchDaemon and permission to trust a local self-signed
