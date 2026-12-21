@@ -98,18 +98,35 @@ def _start(name, service):
 
 
 def _stop(name, service):
-    result = _status(name, service)
-    if result["state"] == "STOPPED":
-        return result
-    if result["state"] == "RUNNING":
-        scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
-    elif result["state"] != "STOP_PENDING":
-        raise ValueError(f"Cannot stop service in {result['state']}")
-    result = _wait(name, service, "STOPPED", "STOP_PENDING")
-    if result["win32_exit_code"] or result["service_exit_code"]:
-        raise ValueError(f"Service stopped with error {result['win32_exit_code']}"
-                         f"/{result['service_exit_code']}; inspect status before restarting")
-    return result
+    # QueryServiceStatusEx and ControlService are separate SCM calls. The
+    # service can enter a pending state or exit between them.
+    deadline = time.monotonic() + 60
+    first = True
+    requested = False
+    while True:
+        result = _status(name, service)
+        state = result["state"]
+        if state == "STOPPED":
+            if not first and (result["win32_exit_code"] or result["service_exit_code"]):
+                raise ValueError(f"Service stopped with error {result['win32_exit_code']}"
+                                 f"/{result['service_exit_code']}; inspect status before restarting")
+            return result
+        first = False
+        if state not in ("RUNNING", "START_PENDING", "STOP_PENDING"):
+            raise ValueError(f"Cannot stop service in {state}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Service did not reach STOPPED; last state: {state}")
+        if state == "RUNNING" and not requested:
+            try:
+                scm.ControlService(service, scm.SERVICE_CONTROL_STOP)
+            except pywintypes.error as exc:
+                if exc.winerror not in (1061, 1062):  # transition or already stopped
+                    raise
+            else:
+                requested = True
+        # Re-query after a transient refusal or accepted stop, and wait for
+        # actual STOPPED. Never treat the error alone as successful shutdown.
+        time.sleep(0.25)
 
 
 def provision(name, display_name, image_for_owner, *, account, operator=None,
