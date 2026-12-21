@@ -106,6 +106,29 @@ not continuous remote polling health; use /readyz, /health?details=true and
 a read-only ChatGPT MCP call to verify connectivity. No automatic recovery
 retries are configured.
 
+If tunnel startup fails before the client log is created, test local
+readiness from a console running as the actual tunnel account:
+
+```powershell
+& "$env:TRADEPLANS_ENV_DIR\.venv-infra\Scripts\tradeplans-deploy.exe" tunnel check-mcp --port 8000
+```
+
+Set the actual absolute UAT path in that account's console if it is not
+inherited. The command uses the same mTLS discovery as the service, without
+starting the tunnel or invoking any MCP tool. It returns JSON and exit status
+0 for ready or 1 for failure. A dependency import failure (including a denied
+native DLL load), missing file, access denial, TLS failure or connection/handshake
+failure is reported as a fixed category, not raw exception text. The result
+does not check remote connectivity, SCM logon rights or profile permissions.
+SCM may still report a generic startup error.
+
+After locally replacing an infrastructure wheel, recheck effective
+read/execute permissions for the tunnel runtime on the pinned interpreter
+and `.venv-infra`, including native `.pyd` and DLL dependencies. The runner
+must remain unable to write either tree. Repair only the intended account's
+ACLs; do not grant access to secrets or make these directories writable by
+the tunnel. Test with the runtime identity, not an elevated operator token.
+
 SCM will block stopping MCP while the tunnel is running. Stop the tunnel
 before MCP maintenance, then start them again in order. Deprovision the stopped
 tunnel before removing the MCP service:

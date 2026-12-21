@@ -21,7 +21,7 @@ if ((Split-Path $Uat -Leaf) -ne 'UAT' -or !(Test-Path -LiteralPath "$Uat\release
 if ($Private -notmatch '^[A-Za-z]:\\' -or (Test-Path -LiteralPath $Private)) {
     throw 'Specify a new absolute local directory under an operator-controlled parent'
 }
-$parent = Get-Item -LiteralPath (Split-Path -Parent $Private)
+$parent = Get-Item -LiteralPath (Split-Path -Parent $Private) -Force
 if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe parent' }
 $task = Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq 'TradePlans-UAT-Activation'
 if ($task) {

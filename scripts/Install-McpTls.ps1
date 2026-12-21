@@ -20,6 +20,20 @@ foreach ($name in $files) {
         throw "Expected ordinary file: $name"
     }
 }
+# Verify the public CA before creating the destination or copying any keys.
+# Write the same CA bytes that were checked, not a second read of the source.
+$expected = $CaFingerprint.Trim() -replace '[:-]', ''
+if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw 'Expected a SHA-256 CA fingerprint (64 hex digits).' }
+$caBytes = [IO.File]::ReadAllBytes((Join-Path $Source 'ca.crt'))
+$cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($caBytes)
+try {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = [BitConverter]::ToString($sha.ComputeHash($cert.RawData)) -replace '-', ''
+    } finally { $sha.Dispose() }
+    if ($hash -ne $expected) { throw 'CA fingerprint mismatch. Stop and inspect the transfer.' }
+} finally { $cert.Dispose() }
+
 function Set-TradePlansAcl([string]$Path, [string[]]$Readers) {
     $acl = Get-Acl -LiteralPath $Path
     $acl.SetAccessRuleProtection($true, $false)
@@ -46,12 +60,9 @@ foreach ($name in $files) {
     }
     Set-TradePlansAcl $destination @($readers)
     if ($name -eq 'ca.crt') {
-        $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $Source $name))
-        $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($cert.RawData))
-        if (($hash -replace '-','') -ne ($CaFingerprint.Trim() -replace ':','')) {
-            throw 'CA fingerprint mismatch. Stop and inspect the transfer.'
-        }
+        [IO.File]::WriteAllBytes($destination, $caBytes)
+    } else {
+        [IO.File]::WriteAllBytes($destination, [IO.File]::ReadAllBytes((Join-Path $Source $name)))
     }
-    [IO.File]::WriteAllBytes($destination, [IO.File]::ReadAllBytes((Join-Path $Source $name)))
     Get-Acl -LiteralPath $destination | Format-List Path, Owner, AccessToString
 }

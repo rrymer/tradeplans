@@ -26,6 +26,8 @@ def build_parser():
             provision.add_argument("--executable", help="Absolute tunnel-client.exe path (or TRADEPLANS_TUNNEL_EXE)")
             provision.add_argument("--profile-file", required=True, help="Absolute initialized tunnel YAML profile")
             provision.add_argument("--log-level", choices=("debug", "info", "warn"), default="info")
+            check = commands.add_parser("check-mcp", help="Check local mTLS and MCP discovery as the current user")
+            check.add_argument("--port", type=int, default=8000)
         for verb in ("status", "start", "stop", "restart", "deprovision"):
             commands.add_parser(verb)
     manifest = components.add_parser("release-manifest", help="Print canonical paths from a trusted wheel")
@@ -46,6 +48,16 @@ def main(argv=None):
     if args.component == "release":
         from tradeplans_deploy.activation import cli
         return cli(args)
+    if args.component == "tunnel" and args.command == "check-mcp":
+        from tradeplans_deploy.mcp.service_config import validate_port
+        from tradeplans_deploy.tunnel.service_host import check_mcp
+        try:
+            port = validate_port(args.port)
+        except ValueError as exc:
+            parser.error(str(exc))
+        result = check_mcp(port)
+        print(json.dumps(result, indent=2))
+        return 0 if result["ready"] else 1
     if args.component == "mcp" and args.command == "serve":
         if find_spec("mcp") is None:
             print("Install TradePlans with the mcp extra", file=sys.stderr)
