@@ -1,10 +1,10 @@
 # UAT integration service
 
-**Cutover gate:** The existing no-auth loopback MCP listener is reachable by
-local processes unless separately isolated. Never enable the deployment bridge
-on a host where the runner can send MCP requests. Enforce that separation
-before provisioning (for example, isolate the runner on a separate machine).
-The directory ACL alone does not authenticate the MCP caller.
+**Cutover gate:** Complete [loopback mTLS](loopback-mtls.md) first.
+Verify remote discovery through the tunnel, rejection of a direct connection
+without a client certificate, and denial of both private keys to the runner.
+Never enable the bridge with an older HTTP listener. Recheck key ACLs after
+reprovisioning. TLS authenticates the tunnel, not individual human approvals.
 
 The runner still delivers a bundle under
 `incoming/release-<id>-run-<id>-attempt-<n>/`. It cannot authorize, prepare,
