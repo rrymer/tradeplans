@@ -57,6 +57,9 @@ class SettingsTests(unittest.TestCase):
     def test_digest_failure(self):
         source = self.root / "tradeplans-1.0.0-py3-none-any.whl"
         source.write_bytes(b"wrong artifact")
+        # Windows TEMP may use an 8.3 alias. Match the file handle's canonical path
+        # so this test reaches the digest check with all source protections enabled.
+        source = source.resolve(strict=True)
         with self.assertRaisesRegex(ValueError, "DIGEST_MISMATCH"):
             updater.stage(source, "0"*64, self.root / "stage")
 
