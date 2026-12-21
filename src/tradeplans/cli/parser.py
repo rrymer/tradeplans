@@ -15,6 +15,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {version('tradeplans')}")
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="Initialize the selected local environment")
+    init.add_argument("--infrastructure", metavar="FILE",
+                      help="Export pinned Windows MCP environment settings only")
     init.add_argument("--catalogs", action="store_true", help="Download missing Nasdaq catalog files")
     init.add_argument("--offline", action="store_true", help="Do not contact reference providers")
 
