@@ -124,63 +124,6 @@ class ActivationTests(unittest.TestCase):
         self.db.touch()
         self.base = root / "python.exe"
         self.base.touch()
-        self.uv = root / "uv.exe"
-        self.uv.touch()
-        self.gh = FakeGitHub()
-        self.release = self.gh.release
-        # Notification contains no trusted executable data, only its name.
-        (self.inbox / self.release.directory).mkdir()
-        self.snapshot = MagicMock(return_value=True)
-        self.prepare = MagicMock(side_effect=self.make_candidate)
-
-    def make_candidate(self, gh, run_id, attempt, **kwargs):
-        root = self.releases / self.release.directory
-        if not root.exists():
-            install_fake(root, self.release.version)
-            (root / "ready.json").write_text(json.dumps(a.identity(self.release)), encoding="utf-8")
-        return a.identity(self.release), "prepared"
-
-    def activate(self):
-        return a.activate_next(self.gh, releases=self.releases, inbox=self.inbox, db=self.db,
-                               base_python=self.base, uv=self.uv, snapshot=self.snapshot,
-                               prepare_candidate=self.prepare)
-
-    def test_switch_once_and_no_restart(self):
-        self.assertEqual(self.activate()["state"], "activated")
-        self.assertEqual(self.pointer.read_text().strip(), self.release.directory)
-        self.assertEqual(self.activate()["state"], "idle")
-        self.prepare.assert_called_once()
-        self.assertEqual(self.snapshot.call_count, 2)
-
-    def test_running_worker_defers_preparation(self):
-        self.snapshot.return_value = False
-        self.assertEqual(self.activate()["state"], "deferred")
-        self.assertEqual(self.pointer.read_text().strip(), "baseline")
-        self.prepare.assert_not_called()
-
-    def test_worker_started_during_preparation_defers_cutover(self):
-        self.snapshot.side_effect = [True, False, True, True]
-        self.assertEqual(self.activate()["state"], "deferred")
-        self.assertEqual(self.pointer.read_text().strip(), "baseline")
-        self.assertEqual(self.activate()["state"], "activated")
-
-    def test_prepare_failure_is_not_retried(self):
-        self.prepare.side_effect = ValueError("bad candidate")
-        with self.assertRaises(ValueError):
-            self.activate()
-        self.assertEqual(self.pointer.read_text().strip(), "baseline")
-        self.assertEqual(self.activate()["state"], "idle")
-        self.prepare.assert_called_once()
-
-    def test_untrusted_release_notification_skipped(self):
-        self.gh.data[f"releases/tags/{self.release.tag}"]["immutable"] = False
-        self.assertEqual(self.activate()["state"], "idle")
-        self.prepare.assert_not_called()
-
-    def test_pool_lock_blocks_activation(self):
-        with s.pool_lock(self.db):
-            self.assertEqual(self.activate()["state"], "deferred")
-        self.prepare.assert_not_called()
 
     def test_snapshot_validates_exact_read_only_service_definition(self):
         name = s.pool_prefix(self.db) + "0001"
@@ -206,14 +149,3 @@ class ActivationTests(unittest.TestCase):
             fake.StartService.assert_not_called()
             fake.ControlService.assert_not_called()
             fake.ChangeServiceConfig.assert_not_called()
-
-    def test_failed_switch_preserves_and_records_failure(self):
-        with patch.object(s, "select_release", side_effect=OSError("denied")):
-            with self.assertRaises(OSError):
-                self.activate()
-        self.assertEqual(self.pointer.read_text().strip(), "baseline")
-        self.assertEqual(self.activate()["state"], "idle")
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -162,6 +162,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(started.wait(), 5)
             self.assertTrue(await service_host.mcp_ready(port))
             import httpx2
+            await self.check_bridge_over_tls(root, port)
             no_cert = ssl.create_default_context(cafile=str(root / "ca.crt"))
             wrong_ca = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             wrong_ca.load_cert_chain(root / "client.crt", root / "client.key")
@@ -176,6 +177,35 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         finally:
             stop.set()
             await asyncio.wait_for(task, 5)
+
+
+    async def check_bridge_over_tls(self, root, port):
+        import httpx2
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        from tradeplans import strategy_release as selector
+        from tradeplans.store import database
+        from tradeplans_deploy.integrator.bridge import Bridge, ENV
+
+        home, private = root / "UAT", root / "private"
+        private.mkdir()
+        info = home / "releases" / "baseline" / selector.PACKAGES / "tradeplans-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text("Name: tradeplans\nVersion: 1.0\n", encoding="ascii")
+        bridge = Bridge(home, private)
+        bridge.pointer.write_text("baseline", encoding="ascii")
+        bridge.reconcile()
+        self.enterContext(patch.dict(os.environ, {ENV: str(private), selector.POINTER_ENV: str(bridge.pointer)}))
+        self.enterContext(patch.object(database, "default_db_path", return_value=bridge.db))
+        async with httpx2.AsyncClient(verify=loopback_tls.client_context(), trust_env=False, timeout=5) as client:
+            async with streamable_http_client(f"https://127.0.0.1:{port}/mcp", http_client=client) as streams:
+                async with ClientSession(*streams) as session:
+                    await session.initialize()
+                    names = {tool.name for tool in (await session.list_tools()).tools}
+                    self.assertTrue({"approve_release", "deploy_release", "release_status", "rollback"} <= names)
+                    result = await session.call_tool("release_status", {})
+                    self.assertEqual(result.structured_content["selected_version"], "1.0")
+                    self.assertEqual(result.structured_content["requests"][0]["request_id"], "baseline")
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows SCM adapter")

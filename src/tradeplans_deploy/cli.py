@@ -9,7 +9,7 @@ import sys
 def build_parser():
     parser = argparse.ArgumentParser(prog="tradeplans-deploy", description=__doc__)
     components = parser.add_subparsers(dest="component", required=True)
-    for component in ("mcp", "tunnel", "runner"):
+    for component in ("mcp", "tunnel", "runner", "integrator"):
         group = components.add_parser(component)
         commands = group.add_subparsers(dest="command", required=True)
         provision = commands.add_parser("provision", help="Register Windows service")
@@ -28,7 +28,9 @@ def build_parser():
             provision.add_argument("--log-level", choices=("debug", "info", "warn"), default="info")
         for verb in ("status", "start", "stop", "restart", "deprovision"):
             commands.add_parser(verb)
-    release = components.add_parser("release", help="Prepare and activate verified strategy releases")
+    manifest = components.add_parser("release-manifest", help="Print canonical paths from a trusted wheel")
+    manifest.add_argument("wheel")
+    release = components.add_parser("release", help="Local candidate preparation")
     from tradeplans_deploy.activation import add_parser
     add_parser(release.add_subparsers(dest="command", required=True))
     return parser
@@ -37,6 +39,10 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.component == "release-manifest":
+        from tradeplans_deploy.integrator.wheel import generate
+        print(json.dumps(generate(args.wheel), indent=2))
+        return 0
     if args.component == "release":
         from tradeplans_deploy.activation import cli
         return cli(args)

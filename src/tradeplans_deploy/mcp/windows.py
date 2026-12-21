@@ -23,6 +23,6 @@ def verify_definition(name, config):
     payload = config[3].rsplit(" ", 1)[-1]
     owner, settings, port, _ = service_config.decode(payload)
     windows_service.verify_owner(config, owner)
-    if settings != native.service_settings() or config[3] != service_config.image(name, payload):
+    if settings != service_config.settings_for_mcp() or config[3] != service_config.image(name, payload):
         raise ValueError("Unexpected MCP service command; inspect manually using the original installation")
     return port

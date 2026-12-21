@@ -24,12 +24,19 @@ def validate_port(port):
     return port
 
 
+def settings_for_mcp():
+    settings = dict(native.service_settings())
+    if "TRADEPLANS_DEPLOYMENT_DIR" in os.environ:
+        settings["TRADEPLANS_DEPLOYMENT_DIR"] = os.environ["TRADEPLANS_DEPLOYMENT_DIR"]
+    return settings
+
+
 def encode(owner, port, allow_live):
     validate_port(port)
     if type(allow_live) is not bool or not isinstance(owner, str) or not owner:
         raise ValueError("Invalid MCP service identity or live setting")
     return base64.urlsafe_b64encode(json.dumps(
-        [owner, native.service_settings(), port, allow_live]
+        [owner, settings_for_mcp(), port, allow_live]
     ).encode()).decode()
 
 
@@ -44,7 +51,7 @@ def decode(payload):
                 "SCHWAB_KEYCHAIN_ACCOUNT", "SCHWAB_REDIRECT_URI"}
     if (not isinstance(owner, str) or not owner or type(allow_live) is not bool
             or not isinstance(settings, dict)
-            or not required <= settings.keys() <= required | {"TRADEPLANS_ENV_DIR", "TRADEPLANS_STRATEGY_CURRENT"}
+            or not required <= settings.keys() <= required | {"TRADEPLANS_ENV_DIR", "TRADEPLANS_STRATEGY_CURRENT", "TRADEPLANS_DEPLOYMENT_DIR"}
             or not all(isinstance(value, str) for value in settings.values())):
         raise ValueError("Invalid MCP service payload")
     return owner, settings, port, allow_live
