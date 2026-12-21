@@ -14,6 +14,7 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
         async with Client(server) as client:
             tools = await client.list_tools()
             self.assertEqual({tool.name for tool in tools.tools}, {
+                "begin_authorization", "complete_authorization", "authorization_status", "cancel_authorization",
                 "list_strategies", "list_instances", "get_strategy", "get_instance",
                 "install_strategy", "start_strategy", "stop_strategy", "resume_strategy",
                 "remove_strategy", "service_status", "strategy_version", "approve_release", "deploy_release", "release_status", "rollback", "journal_status", "tail_journal",

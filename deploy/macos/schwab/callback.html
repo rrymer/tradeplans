@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Schwab callback · TradePlans</title>
+<style>
+  body { margin: 12vh auto; padding: 0 1.4rem; max-width: 36rem; background: #f4f7fa;
+         color: #102839; font: 1.1rem/1.5 system-ui,sans-serif }
+  small { color: #176e69; font-weight: 700; letter-spacing: .12em }
+  h1 { margin: .4rem 0; line-height: 1.15 }
+  textarea, button { box-sizing: border-box; width: 100%; padding: 1rem; border-radius: .5rem }
+  textarea { border: 1px solid #789; font: .95rem/1.5 monospace; resize: vertical }
+  button { background: #05605b; color: white; font: inherit; font-weight: bold; border: 0; cursor: pointer }
+  button:disabled { background: #526575; cursor: default }
+</style>
+<main>
+  <small>TRADEPLANS</small>
+  <h1>Schwab authorization</h1>
+  <p id="message" role="status">No callback received. Start authorization in ChatGPT.</p>
+  <textarea readonly autocomplete="off" spellcheck="false" aria-label="Callback URL" rows="6"></textarea>
+  <button disabled>Copy callback URL</button>
+  <p>This URL contains a temporary credential. Paste it only in the requesting chat. Close this tab after copying.</p>
+</main>
+<script>
+(() => {
+  const field = document.querySelector('textarea');
+  const copy = document.querySelector('button');
+  const message = document.querySelector('#message');
+  const url = new URL(window.location.href);
+  try { history.replaceState(null, '', '/callback'); } catch {}
+  if (!url.search) return;
+  field.value = url.href;
+  copy.disabled = false;
+  message.textContent = url.searchParams.has('error')
+    ? 'Schwab returned an error. Cancel the pending request in ChatGPT.'
+    : 'Copy and paste into ChatGPT immediately. The code expires quickly.';
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(field.value);
+      copy.textContent = 'Copied — paste now';
+    } catch {
+      field.focus();
+      field.select();
+      message.textContent = 'Press ⌘C to copy the selected URL, then paste immediately.';
+    }
+  };
+  window.addEventListener('pagehide', () => {
+    field.value = '';
+    copy.disabled = true;
+    copy.textContent = 'Copy callback URL';
+    message.textContent = 'Callback cleared.';
+  });
+})();
+</script>
+</html>

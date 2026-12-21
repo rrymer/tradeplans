@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -82,14 +83,16 @@ def _token_request(data: dict[str, str]) -> dict:
     return payload
 
 
-def _save_tokens(payload: dict, *, prior_refresh: str | None = None) -> None:
+def _save_tokens(payload: dict, *, prior_refresh: str | None = None) -> str:
     # Schwab may rotate refresh tokens. Preserve the old token only if no new one is returned.
     refresh = payload.get("refresh_token") or prior_refresh
+    expires_in = int(payload.get("expires_in", conf.ACCESS_TOKEN_FALLBACK_SECONDS))
+    expiry = str(int(time.time()) + expires_in)
     if refresh:
         set_secret("refresh_token", refresh)
     set_secret("access_token", payload["access_token"])
-    expires_in = int(payload.get("expires_in", conf.ACCESS_TOKEN_FALLBACK_SECONDS))
-    set_secret("access_expires_at", str(int(time.time()) + expires_in))
+    set_secret("access_expires_at", expiry)
+    return expiry
 
 
 def status() -> dict[str, object]:
@@ -163,9 +166,62 @@ def _access_token() -> str:
     return refresh_access_token()
 
 
-def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
+def begin_authorization() -> tuple[str, str]:
+    """Return the browser URL and the state to retain locally."""
     client_id, _ = _credentials()
     state = secrets.token_urlsafe(32)
+    query = urllib.parse.urlencode({
+        "client_id": client_id,
+        "redirect_uri": conf.REDIRECT_URI,
+        "response_type": "code",
+        "state": state,
+    })
+    url = f"{AUTHORIZE_URL}?{query}"
+    return url, state
+
+
+def callback_code(callback_url: str, state: str) -> str:
+    """Check the literal target before parsing. Decode the query exactly once."""
+    target, _, query = callback_url.partition("?")
+    if (target != conf.REDIRECT_URI or "#" in callback_url or len(callback_url) > 8192
+            or not callback_url.isascii() or re.search(r"[\x00-\x20\x7f]|%(?![a-fA-F0-9]{2})", callback_url)):
+        raise AuthError("Invalid OAuth callback")
+    try:
+        params = urllib.parse.parse_qs(query, keep_blank_values=True, strict_parsing=True,
+                                      errors="strict", max_num_fields=16)
+    except ValueError:
+        raise AuthError("Invalid OAuth query") from None
+    states = params.get("state", [])
+    if len(states) != 1 or not states[0].isascii() or not secrets.compare_digest(states[0], state):
+        raise AuthError("Invalid OAuth state")
+    if "error" in params:
+        raise AuthError("Schwab authorization denied")
+    codes = params.get("code", [])
+    if len(codes) != 1 or not re.fullmatch(r"[!-~]+", codes[0]):
+        raise AuthError("Invalid authorization code")
+    return codes[0]
+
+
+def complete_authorization(code: str) -> str:
+    """Exchange a validated code under the same guard as automatic refresh."""
+    with _token_guard():
+        payload = _token_request({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": conf.REDIRECT_URI,
+        })
+        for key in ("access_token", "refresh_token"):
+            if not isinstance(payload.get(key), str) or not payload[key].strip():
+                raise AuthError("Incomplete Schwab token response")
+        expiry = _save_tokens(payload)
+        if (get_secret("access_expires_at") != expiry
+                or any(get_secret(key) != payload[key] for key in ("access_token", "refresh_token"))):
+            raise AuthError("Credential verification failed")
+        return payload["access_token"]
+
+
+def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
+    url, state = begin_authorization()
     outcome: dict[str, str] = {}
     completed = threading.Event()
 
@@ -175,15 +231,19 @@ def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
             if parsed.path != "/callback":
                 self.send_error(404)
                 return
-            params = urllib.parse.parse_qs(parsed.query)
+            params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
             received_state = params.get("state", [""])[0]
-            if not secrets.compare_digest(received_state, state):
+            if not received_state.isascii() or not secrets.compare_digest(received_state, state):
                 self.send_error(400, "Invalid OAuth state")
                 return
             if "error" in params:
-                outcome["error"] = params["error"][0]
+                outcome["error"] = "Schwab authorization denied"
             elif "code" in params:
-                outcome["code"] = params["code"][0]
+                try:
+                    outcome["code"] = callback_code(conf.REDIRECT_URI + "?" + parsed.query, state)
+                except AuthError:
+                    self.send_error(400, "Invalid OAuth callback")
+                    return
             else:
                 self.send_error(400, "Missing authorization code")
                 return
@@ -204,13 +264,6 @@ def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
     except OSError as exc:
         raise AuthError(f"Cannot listen on {conf.CALLBACK_HOST}:{conf.CALLBACK_PORT}: {exc}") from exc
     server.timeout = conf.CALLBACK_POLL_SECONDS
-    query = urllib.parse.urlencode({
-        "client_id": client_id,
-        "redirect_uri": conf.REDIRECT_URI,
-        "response_type": "code",
-        "state": state,
-    })
-    url = f"{AUTHORIZE_URL}?{query}"
     print("Opening Schwab authorization in your browser...")
     print(f"Waiting up to {timeout} seconds for HTTPS callback at {conf.REDIRECT_URI}")
     try:
@@ -223,12 +276,5 @@ def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
     if not completed.is_set():
         raise AuthError("Timed out waiting for Schwab OAuth callback")
     if "error" in outcome:
-        raise AuthError(f"Schwab authorization denied: {outcome['error']}")
-    with _token_guard():
-        payload = _token_request({
-            "grant_type": "authorization_code",
-            "code": outcome["code"],
-            "redirect_uri": conf.REDIRECT_URI,
-        })
-        _save_tokens(payload)
-        return payload["access_token"]
+        raise AuthError(outcome["error"])
+    return complete_authorization(outcome["code"])
