@@ -4,19 +4,24 @@ import asyncio
 import sys
 from threading import Event
 
+from tradeplans_deploy import loopback_tls
 
 
-async def serve_http(port, allow_live, stop, ready):
-    """Report running only after the socket is listening; drain on SCM stop."""
+def listener(port, allow_live):
     import uvicorn
     from tradeplans_deploy.mcp import server
 
     server._allow_live = allow_live
     app = server.server.streamable_http_app(host="127.0.0.1")
-    http = uvicorn.Server(uvicorn.Config(
+    return uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=port, log_config=None, access_log=False,
-        timeout_graceful_shutdown=30,
+        timeout_graceful_shutdown=30, proxy_headers=False, **loopback_tls.server_options(),
     ))
+
+
+async def serve_http(port, allow_live, stop, ready):
+    """Report running only after the socket is listening; drain on SCM stop."""
+    http = listener(port, allow_live)
 
     async def watch():
         announced = False
@@ -56,9 +61,10 @@ def main():
             raise PermissionError("MCP service identity or environment differs from provisioning")
         if settings != native.service_settings():
             raise ValueError("MCP service settings differ from provisioning")
+        verify_key_acl(loopback_tls.ROOT / "server.key", owner)
         asyncio.run(serve_http(port, allow_live, stop, ready))
 
-    from tradeplans.windows_service import host
+    from tradeplans.windows_service import host, verify_key_acl
     host(name, run, stop, ready_after_start=True)
 
 

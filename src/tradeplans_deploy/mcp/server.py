@@ -164,13 +164,12 @@ def reconcile_strategy(instance_id: str) -> Result:
 
 
 def main():
-    global _allow_live
+    from tradeplans_deploy.mcp.service_host import listener
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--allow-live", action="store_true")
     args = parser.parse_args()
-    _allow_live = args.allow_live
-    server.run(transport="streamable-http", host="127.0.0.1", port=args.port)
+    listener(args.port, args.allow_live).run()
 
 
 if __name__ == "__main__":

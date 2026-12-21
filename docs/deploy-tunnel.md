@@ -6,6 +6,8 @@ TradePlans wheel contains the `tradeplans_deploy` package and the
 management installation and TradePlans environment as the MCP service.
 No tunnel is created or registered with OpenAI by this utility.
 
+Follow [local mutual TLS setup](loopback-mtls.md) before starting either service.
+
 ## Prerequisites
 
 * Provision the MCP Windows service first (`tradeplans-deploy mcp provision`).
@@ -21,7 +23,7 @@ No tunnel is created or registered with OpenAI by this utility.
   profile, matching the selected MCP service port, with a distinct fixed
   loopback health port (default 8080). The profile file must be local,
   available before logon, and not writable by untrusted users. Avoid synced
-  or on-demand storage. Do not expose the unauthenticated MCP server to
+  or on-demand storage. Do not expose the MCP private keys to
   untrusted callers, including other local users. Separate service accounts
   do not constitute a network access control.
 * Use a restricted, newly rotated OpenAI runtime key, not an admin key.
@@ -54,7 +56,7 @@ health:
 mcp:
   server_urls:
     - channel: main
-      url: 'http://127.0.0.1:8000/mcp'
+      url: 'https://127.0.0.1:8000/mcp'
 ```
 
 Keep the real existing tunnel ID and the rest of the standard sample profile;

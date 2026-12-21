@@ -7,6 +7,7 @@ from threading import Event
 import time
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
+from tradeplans_deploy import loopback_tls
 from tradeplans_deploy.process import run_process
 from tradeplans_deploy.tunnel import config
 
@@ -19,8 +20,8 @@ async def mcp_ready(port):
     # A successful initialize and discovery of this application's read-only
     # service_status tool proves protocol readiness without executing tools.
     async with asyncio.timeout(4):
-        async with httpx2.AsyncClient(trust_env=False, timeout=3) as client:
-            async with streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=client) as streams:
+        async with httpx2.AsyncClient(verify=loopback_tls.client_context(), trust_env=False, timeout=3) as client:
+            async with streamable_http_client(f"https://127.0.0.1:{port}/mcp", http_client=client) as streams:
                 async with ClientSession(*streams) as session:
                     await session.initialize()
                     tools = await session.list_tools()
@@ -59,6 +60,7 @@ def run_tunnel(exe, profile, mcp_port, health_port, level, stop, ready, *, check
     exe = config.executable_path(str(exe))
     profile, actual_health, key_path = config.validate_profile(profile, mcp_port)
     check_key(key_path)
+    check_key(loopback_tls.ROOT / "client.key")
     if health_port != actual_health:
         raise ValueError("Tunnel health port differs from provisioning")
     if not wait_for_mcp(mcp_port, stop):
