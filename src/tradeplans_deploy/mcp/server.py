@@ -1,5 +1,7 @@
 """Local TradePlans account snapshots and strategy lifecycle over Streamable HTTP."""
 import argparse
+import threading
+import time
 from typing import Annotated
 
 from mcp.server import MCPServer
@@ -7,12 +9,19 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from tradeplans import services
+from tradeplans import conf, services
+from tradeplans.brokers.schwab import auth
 from tradeplans.services import Result
 
 
 class TradePlansServer(MCPServer):
     async def call_tool(self, name, arguments, context=None):
+        # Keep invalid callback inputs out of SDK validation diagnostics.
+        if name == "complete_authorization" and (
+            not isinstance(arguments, dict) or set(arguments) != {"callback_url"}
+            or not isinstance(arguments["callback_url"], str)
+        ):
+            raise ToolError("Expected a single callback URL")
         # Reject stale launch flags before the SDK can silently discard extra arguments.
         targets = {"start_strategy": "strategy_id", "resume_strategy": "instance_id"}
         if name in targets and arguments.keys() - {targets[name], "submit"}:
@@ -31,6 +40,104 @@ _read = ToolAnnotations(read_only_hint=True)
 _write = ToolAnnotations(read_only_hint=False, destructive_hint=True,
                          idempotent_hint=False, open_world_hint=True)
 StrictFlag = Annotated[bool, Field(strict=True)]
+
+
+# One listener process per environment. Never hold this mutex during exchange.
+_session_lock = threading.Lock()
+_pending: dict[str, tuple[str, float]] = {}
+_completing: set[str] = set()
+_TTL = 180
+
+
+def _verify_profile():
+    """Match both SCM logon and worker bootstrap settings to this vault."""
+    from tradeplans import windows_service
+    from tradeplans.services import native, pool, windows
+
+    owner = native.identity()
+    windows_service.verify_runtime(owner)
+    sid = windows.security.ConvertStringSidToSid(owner)
+    workers = pool.inventory()
+    if not workers:
+        raise PermissionError("No strategy pool")
+    for name in workers:
+        config = windows_service.query_definition(name)
+        windows_service.verify_owner(config, owner)
+        # _image embeds native.service_settings(), including config and namespace.
+        windows._configured_operator(config[3], windows._image(name, sid))
+
+
+def _active(profile):
+    """Caller holds _session_lock. Expire lazily on every session operation."""
+    session = _pending.get(profile)
+    if session and time.monotonic() >= session[1]:
+        del _pending[profile]
+        return None
+    return session
+
+
+@server.tool(annotations=_write)
+def begin_authorization() -> dict[str, object]:
+    """On explicit request, return the Schwab link. Paste the full redirect immediately after consent."""
+    profile = conf.KEYCHAIN_ACCOUNT
+    try:
+        _verify_profile()
+        url, state = auth.begin_authorization()
+    except Exception:
+        return {"code": "PROFILE_UNAVAILABLE"}
+    with _session_lock:
+        if _active(profile) or profile in _completing:
+            return {"code": "ALREADY_ACTIVE"}
+        _pending[profile] = state, time.monotonic() + _TTL
+    return {"code": "OK", "authorization_url": url, "expires_in": _TTL}
+
+
+@server.tool(annotations=_write)
+def complete_authorization(callback_url: str) -> dict[str, object]:
+    """Call immediately on pasted Schwab redirect, without preflight. Never echo or retry it."""
+    profile = conf.KEYCHAIN_ACCOUNT
+    with _session_lock:
+        session = _active(profile)
+        if not session:
+            return {"code": "NO_PENDING_SESSION"}
+        del _pending[profile]
+        _completing.add(profile)
+    try:
+        code = auth.callback_code(callback_url, session[0])
+        _verify_profile()
+        auth.complete_authorization(code)
+        return {"code": "OK"}
+    except Exception:
+        # Backend, broker and parsing exceptions may contain sensitive inputs.
+        return {"code": "AUTHORIZATION_FAILED", "message": "Check profile and restart authorization."}
+    finally:
+        with _session_lock:
+            _completing.remove(profile)
+
+
+@server.tool(annotations=_read)
+def authorization_status() -> dict[str, object]:
+    """Report local credential presence and session status without refreshing or contacting Schwab."""
+    profile = conf.KEYCHAIN_ACCOUNT
+    with _session_lock:
+        result = {"pending": bool(_active(profile)), "completing": profile in _completing}
+    try:
+        _verify_profile()
+        return dict(result, code="OK", **auth.status())
+    except Exception:
+        return dict(result, code="PROFILE_UNAVAILABLE")
+
+
+@server.tool(annotations=_write)
+def cancel_authorization() -> dict[str, object]:
+    """Discard pending consent. Cannot interrupt an exchange or revoke stored credentials."""
+    profile = conf.KEYCHAIN_ACCOUNT
+    with _session_lock:
+        if profile in _completing:
+            return {"code": "IN_PROGRESS"}
+        cancelled = bool(_active(profile))
+        _pending.pop(profile, None)
+    return {"code": "OK", "cancelled": cancelled}
 
 
 @server.tool(annotations=_read)

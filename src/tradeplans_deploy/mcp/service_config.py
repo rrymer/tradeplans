@@ -70,3 +70,20 @@ def image(name, payload):
     )
     return subprocess.list2cmdline([sys._base_executable, "-I", "-S", "-c",
                                    bootstrap, sysconfig.get_path("purelib"), name, payload])
+
+
+def export_settings(destination):
+    """Export the provisioned environment only, never vault values or flags."""
+    if sys.platform != "win32":
+        raise ValueError("Infrastructure export requires Windows")
+    from tradeplans import windows_service
+    from pathlib import Path
+
+    windows_service._require_admin()
+    name = service_name()
+    definition = windows_service.query_definition(name)
+    owner, settings, _, _ = decode(definition[3].rsplit(" ", 1)[-1])
+    windows_service.verify_owner(definition, owner)
+    with Path(destination).open("x", encoding="utf-8") as stream:
+        json.dump(settings, stream, indent=2)
+        stream.write("\n")

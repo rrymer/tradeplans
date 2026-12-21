@@ -8,6 +8,12 @@ from tradeplans.cli.errors import CommandError
 
 def run(args: argparse.Namespace) -> int:
     if args.command == "init":
+        if destination := getattr(args, "infrastructure", None):
+            if args.catalogs or args.offline:
+                raise CommandError("Infrastructure export cannot initialize catalogs")
+            from tradeplans_deploy.mcp.service_config import export_settings
+            export_settings(destination)
+            return 0
         created = conf.ensure_config_file()
         action = "Created" if created else "Already exists (unchanged)"
         print(f"{action}: {conf.CONFIG_PATH}")
