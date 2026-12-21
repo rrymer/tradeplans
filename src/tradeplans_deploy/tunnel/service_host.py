@@ -2,6 +2,7 @@
 import asyncio
 import os
 import socket
+import ssl
 import sys
 from threading import Event
 import time
@@ -28,16 +29,57 @@ async def mcp_ready(port):
                     return any(tool.name == "service_status" for tool in tools.tools)
 
 
+def readiness_failure(exc):
+    """Classify nested failures without exposing exception messages or credentials."""
+    pending, seen = [exc], set()
+    categories = set()
+    while pending and len(seen) < 64:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        if isinstance(error, ImportError):
+            categories.add("DEPENDENCY_IMPORT_FAILED")
+        elif isinstance(error, PermissionError):
+            categories.add("ACCESS_DENIED")
+        elif isinstance(error, FileNotFoundError):
+            categories.add("FILE_NOT_FOUND")
+        elif isinstance(error, ssl.SSLError):
+            categories.add("TLS_FAILED")
+        elif isinstance(error, TimeoutError):
+            categories.add("TIMEOUT")
+        elif isinstance(error, ConnectionError):
+            categories.add("CONNECTION_FAILED")
+        if isinstance(error, BaseExceptionGroup):
+            pending.extend(error.exceptions[:64])
+        if error.__cause__ is not None:
+            pending.append(error.__cause__)
+        elif error.__context__ is not None and not error.__suppress_context__:
+            pending.append(error.__context__)
+    for category in ("DEPENDENCY_IMPORT_FAILED", "ACCESS_DENIED", "FILE_NOT_FOUND",
+                     "TLS_FAILED", "CONNECTION_FAILED", "TIMEOUT"):
+        if category in categories:
+            return category
+    return "MCP_HANDSHAKE_FAILED"
+
+
+def check_mcp(port):
+    """One local authenticated discovery attempt, without executing any MCP tool."""
+    try:
+        ready = asyncio.run(mcp_ready(port))
+    except Exception as exc:
+        return {"ready": False, "detail": readiness_failure(exc)}
+    return {"ready": ready, "detail": "READY" if ready else "SERVICE_STATUS_NOT_FOUND"}
+
+
 def wait_for_mcp(port, stop):
     deadline = time.monotonic() + 10
     while not stop.is_set():
-        try:
-            if asyncio.run(mcp_ready(port)):
-                return True
-        except Exception:
-            pass  # transient readiness failure, never run a strategy or broker call
+        result = check_mcp(port)
+        if result["ready"]:
+            return True
         if time.monotonic() >= deadline:
-            raise TimeoutError("MCP protocol readiness timed out")
+            raise TimeoutError("MCP protocol readiness timed out: " + result["detail"])
         stop.wait(0.25)
     return False
 

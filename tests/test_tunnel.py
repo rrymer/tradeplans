@@ -1,6 +1,9 @@
 """Credential-free tunnel profile, protocol readiness and process lifecycle tests."""
 import asyncio
+from contextlib import redirect_stdout
 from importlib.util import find_spec
+from io import StringIO
+import json
 import os
 from pathlib import Path
 import socket
@@ -125,6 +128,37 @@ class TunnelConfigTests(unittest.TestCase):
             self.assertEqual(probe.await_count, 2)
         stop.set()
         self.assertFalse(service_host.wait_for_mcp(8000, stop))
+
+    def test_local_diagnostic_classifies_failures_without_echoing_messages(self):
+        failure = ExceptionGroup("secret", [ImportError("secret DLL"), TimeoutError("secret")])
+        for outcome, expected in (
+            (True, {"ready": True, "detail": "READY"}),
+            (False, {"ready": False, "detail": "SERVICE_STATUS_NOT_FOUND"}),
+            (failure, {"ready": False, "detail": "DEPENDENCY_IMPORT_FAILED"}),
+            (PermissionError("secret"), {"ready": False, "detail": "ACCESS_DENIED"}),
+            (FileNotFoundError("secret"), {"ready": False, "detail": "FILE_NOT_FOUND"}),
+            (ssl.SSLError("secret"), {"ready": False, "detail": "TLS_FAILED"}),
+            (ConnectionRefusedError("secret"), {"ready": False, "detail": "CONNECTION_FAILED"}),
+            (TimeoutError("secret"), {"ready": False, "detail": "TIMEOUT"}),
+            (RuntimeError("secret"), {"ready": False, "detail": "MCP_HANDSHAKE_FAILED"}),
+        ):
+            with self.subTest(detail=expected["detail"]):
+                with patch.object(service_host, "mcp_ready", new=AsyncMock(side_effect=[outcome])) as probe:
+                    output = StringIO()
+                    with redirect_stdout(output):
+                        code = cli.main(["tunnel", "check-mcp", "--port", "8123"])
+                    self.assertEqual(json.loads(output.getvalue()), expected)
+                    self.assertEqual(code, 0 if expected["ready"] else 1)
+                    self.assertNotIn("secret", output.getvalue())
+                    probe.assert_awaited_once_with(8123)
+
+    def test_readiness_timeout_has_safe_reason(self):
+        stop = Event()
+        with (patch.object(service_host, "mcp_ready", new=AsyncMock(side_effect=ImportError("secret DLL"))),
+              patch.object(service_host, "time", MagicMock(monotonic=MagicMock(side_effect=[0, 10])))):
+            with self.assertRaisesRegex(TimeoutError, "DEPENDENCY_IMPORT_FAILED") as caught:
+                service_host.wait_for_mcp(8000, stop)
+            self.assertNotIn("secret", str(caught.exception))
 
     def test_cli_tunnel_options(self):
         args = cli.build_parser().parse_args(["tunnel", "provision", "--account", "Tunnel",

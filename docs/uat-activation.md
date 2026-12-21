@@ -110,6 +110,18 @@ from runner-controlled inputs.
 
 ## Windows acceptance
 
+With the dev4 infrastructure already provisioned, dev5 is a strategy-only
+end-to-end test; no service registration changes or infrastructure upgrade
+are needed to exercise the bridge. Record the initial release_status and
+strategy_version and verify every worker is stopped and unassigned. Publish
+the approved prerelease, confirm its hosted build and delivery, then verify
+the independent wheel digest and external manifest before requesting
+preparation. Confirm READY_TO_DEPLOY and the unchanged selector. A separate
+explicit deployment instruction selects the candidate; confirm release_status
+and strategy_version again. Rollback to the recorded baseline requires a
+separate explicit request. Do not start a live strategy merely to test the
+deployment mechanism.
+
 Exercise service stop/start, offline approval expiry, runner access denial,
 substituted wheel rejection, missing manifest entry and retry. Prepare while
 a strategy is assigned, confirm deploy refuses, then remove the assignment.

@@ -47,6 +47,12 @@ $deploy = Join-Path $uat '.venv-infra\Scripts\tradeplans-deploy.exe'
 ```
 
 Confirm all three flags in the installed version before taking downtime.
+The installer checks the public CA fingerprint before creating the TLS
+directory or copying private keys. Use the 64 hexadecimal digits from the
+Mac output (colon or hyphen separators are accepted). A fingerprint error
+does not create a new destination. If a later ACL or write error leaves a
+partial directory, inspect and securely remove or archive it manually before
+retrying; the installer intentionally never replaces an existing directory.
 Verify key ACLs and owner. Only Administrators, SYSTEM and the matching
 service identity should be allowed. Keep the runtime API key ACLs intact.
 Use the normal UAT environment settings matching the existing MCP registration.
@@ -108,6 +114,9 @@ curl.exe --noproxy '*' --cacert C:\ProgramData\TradePlans-MCP-TLS\ca.crt https:/
 Restart the runner only after successful verification. No SCM re-registration
 is expected with unchanged executable paths, settings and UAT service images.
 Validate Windows ACLs, negative access as runner, and reboot behavior.
+Recheck the pinned interpreter and infrastructure package read/execute
+permissions under the tunnel account after the wheel replacement, including
+native DLL dependencies. Do not relax write permissions or key ACLs.
 If startup fails, leave the tunnel and runner stopped while troubleshooting.
 Restoring the old HTTP-only build and profile also restores the old exposure.
 
