@@ -50,14 +50,13 @@ def main(argv=None):
         if find_spec("mcp") is None:
             print("Install TradePlans with the mcp extra", file=sys.stderr)
             return 1
-        from tradeplans_deploy.mcp import server, service_config
+        from tradeplans_deploy.mcp import service_config
         try:
             port = service_config.validate_port(args.port)
         except ValueError as exc:
             parser.error(str(exc))
-        server._allow_live = args.allow_live
-        server.server.run(transport="streamable-http", host="127.0.0.1",
-                          port=port)
+        from tradeplans_deploy.mcp.service_host import listener
+        listener(port, args.allow_live).run()
         return 0
     if sys.platform != "win32":
         print(f"{parser.prog}: service administration requires Windows", file=sys.stderr)

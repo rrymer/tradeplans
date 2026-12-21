@@ -10,6 +10,8 @@ import sysconfig
 
 import yaml
 
+from tradeplans_deploy import loopback_tls
+
 
 EXE_ENV = "TRADEPLANS_TUNNEL_EXE"
 LOG_LEVELS = ("debug", "info", "warn")
@@ -38,7 +40,7 @@ def service_name(mcp_name):
 
 
 def validate_profile(path, mcp_port):
-    """Accept a single loopback HTTP channel and an absolute file reference to the key."""
+    """Accept a single loopback HTTPS channel and an absolute file reference to the key."""
     path = local_file(path, "tunnel profile")
     try:
         profile = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
@@ -46,7 +48,7 @@ def validate_profile(path, mcp_port):
         key_ref = control["api_key"]
         health = profile["health"]["listen_addr"]
         bindings = profile["mcp"]["server_urls"]
-        expected = f"http://127.0.0.1:{mcp_port}/mcp"
+        expected = f"https://127.0.0.1:{mcp_port}/mcp"
         if (not isinstance(key_ref, str) or not key_ref.startswith("file:")
                 or control.get("base_url") != "https://api.openai.com"
                 or not re.fullmatch(r"tunnel_[a-f0-9]{32}", control["tunnel_id"])
@@ -61,7 +63,7 @@ def validate_profile(path, mcp_port):
             raise ValueError
     except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
         # Do not echo YAML, since a misconfigured profile could contain a literal key.
-        raise ValueError("Use the single-channel no-auth sample with the provisioned MCP URL, "
+        raise ValueError("Use the single-channel HTTPS profile with the provisioned MCP URL, "
                          "OpenAI control plane, distinct fixed loopback health port and file: key reference") from None
     key_path = local_file(key_ref[5:], "runtime key")
     return path, int(match[1]), key_path
@@ -100,4 +102,4 @@ def arguments(profile, health_port, log_level):
     return ["run", "--profile-file", str(profile),
             "--health.listen-addr", f"127.0.0.1:{health_port}",
             "--log.level", log_level, "--log.file", str(profile.with_suffix(".log")),
-            "--log.http-raw-unsafe=false", "--admin-ui.enabled=false"]
+            "--log.http-raw-unsafe=false", "--admin-ui.enabled=false", *loopback_tls.client_args()]
