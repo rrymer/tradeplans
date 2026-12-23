@@ -60,9 +60,7 @@ mcp:
 ```
 
 Keep the real existing tunnel ID and the rest of the standard sample profile;
-the utility does not generate or edit the profile. This initial implementation
-supports the simple single-channel direct OpenAI profile, not arbitrary proxy,
-stdio, custom control-plane or multi-channel profiles.
+the utility does not generate or edit the profile. The service uses the single-channel direct OpenAI profile shown above.
 
 ## Lifecycle
 
@@ -103,7 +101,7 @@ Incomplete startup or unexpected process exit fails the service.
 The tunnel owns the child process tree in a job object and tries a console
 shutdown with bounded cleanup. A RUNNING result reflects startup readiness,
 not continuous remote polling health; use /readyz, /health?details=true and
-a read-only ChatGPT MCP call to verify connectivity. No automatic recovery
+a read-only MCP call to verify connectivity. No automatic recovery
 retries are configured.
 
 If tunnel startup fails before the client log is created, test local

@@ -105,30 +105,13 @@ the configured profile and vault access. MCP and all workers must share
 the same Windows user and credential profile. Use one listener per profile
 and the exact registered redirect `https://127.0.0.1/callback`.
 
-## Operator flow
+## Reauthorize Schwab
 
-Start with authorization_status and a begin/cancel test. A status result
-reports presence only. Request begin_authorization when ready. Open the
-returned Schwab link, consent, click Copy and paste the unmodified URL
-into the same chat. Invoke complete_authorization immediately without
-another status lookup or echoing the URL. Confirm OK and check status,
-then use a read-only account_funds request to verify broker access. At
-the next authorized worker run confirm the same vault works there.
-Never start a strategy as an authorization test.
+1. Call `begin_authorization` on the MCP server.
+2. Open the returned Schwab URL and consent. The local callback page displays the complete callback URL.
+3. Copy that URL unchanged and supply it promptly to `complete_authorization`.
+4. Verify the result with `authorization_status` and a read-only `account_funds` call.
 
-The pending state expires after 180 seconds from begin. It is lost on MCP
-restart. Every submitted callback string consumes the pending attempt,
-including invalid state or denial. Cancel before exchange to abandon it.
-The broker clock starts separately at code issuance. A
-[third-party implementation](https://github.com/dcsoft4/schwab_cli/blob/main/gen_refresh_token.py)
-reports roughly 30 seconds. No public Schwab guarantee was verified.
-Chat, tool approvals or lock contention may take too long. After failure
-start fresh. If a response is lost, check status before starting again.
-Credential Manager writes are separate. A backend failure can leave
-partial records. Inspect status and repeat consent after correcting it.
+The pending attempt expires after 180 seconds or an MCP restart. Each submitted callback consumes the pending attempt, including invalid state or denial. Use `cancel_authorization` to abandon it before exchange. Broker-issued codes have a separate expiry, so complete the callback promptly. After failure, begin a fresh authorization; if a response is lost, check status first. Credential storage failures can leave partial records.
 
-The page has no storage or outbound requests. History replacement is
-best effort. The URL can remain in browser tooling, clipboard history,
-chat and tool records. Disable clipboard sync and request-body tracing,
-avoid debug logs and clear the clipboard after use. Only the temporary
-callback belongs in chat. Never send client secrets or bearer tokens.
+The callback page has no storage or outbound requests. Browser history replacement is best effort; the URL may remain in browser tools, clipboard history or client logs. Avoid logging it, disable clipboard synchronization, and clear the clipboard after use. Never share client secrets or bearer tokens.

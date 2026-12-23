@@ -48,18 +48,13 @@ A partial unique index permits only one unresolved order invocation per instance
 
 Separate databases, external broker clients and manual orders do not share the journal's reservation checks. This mechanism does not allocate buying power across strategies. Avoid network filesystems and stop all processes before replacing the database or upgrading from a previous version.
 
-`POSITION_ADOPTED` records an explicit local claim of existing holdings. The event and signed ownership projection are committed together; no action_invocation or broker_order_link is created. Adoption requires an active matching rule, sufficient unallocated holdings and no conflicting unresolved strategy order on the requested legs in that account. Claims in other instances, including suspended instances, count toward allocation. No migration is needed for this event kind. No automatic release of ownership exists.
+`POSITION_ADOPTED` records an explicit local claim of existing holdings. The event and signed ownership projection are committed together; no action_invocation or broker_order_link is created. Adoption requires an active matching rule, sufficient unallocated holdings and no conflicting unresolved strategy order on the requested legs in that account. Claims in other instances, including suspended instances, count toward allocation. Abandonment explicitly releases ownership without changing broker holdings.
 
 Activation events store logical strategy ID and terminal-step metadata for instance discovery. `strategy run --list [--plan YAML]` reads existing records without activating a strategy or accessing Schwab. See [execution](execution.md) for recovery restrictions.
 
 ## Migration policy
 
-Update the static schema and add a numbered migration for every future schema
-change. Extend the migration dispatcher and version-specific validation.
-Migration SQL executes inside BEGIN IMMEDIATE and updates user_version in
-the same transaction; errors roll back both DDL and the version. Never
-downgrade an unknown future version. Test migration against a realistic
-prior-version database and ensure packaged SQL resources are available.
+Migrations execute inside BEGIN IMMEDIATE and update user_version in the same transaction. Errors roll back both DDL and the version. Unknown newer versions are rejected.
 The validator recognizes the supported version 1, 2, 3, 4, 5, 6, 7 and 8 schema shapes and the validated legacy version 0 equivalent; version 0 with unrelated tables is rejected.
 
 
@@ -72,8 +67,7 @@ The validator recognizes the supported version 1, 2, 3, 4, 5, 6, 7 and 8 schema 
 Migration 003 is additive and offline. Instruments use a local integer ID and a
 unique uppercase (asset_type, symbol) pair, retaining punctuation and optional
 exchange. This is a provisional US-market identity, not a global identifier;
-conflicting known exchanges are rejected by the store. Provider identifiers and
-cross-market identity mapping remain future work.
+conflicting known exchanges are rejected by the store.
 
 Watchlists have case-insensitive unique names, user/system ownership and nullable
 source/as-of/refresh metadata. Member weights are optional fractions in [0,1].
@@ -90,10 +84,7 @@ with WatchlistStore() as store:
     print(store.members("Research"))
 ```
 
-System lists reject manual add/remove through the persistence API. Provider refresh
-and atomic replacement, CLI, import/export, classification filters and historical
-snapshots are not implemented in this phase. Empty system lists are not evidence
-of successful retrieval; inspect refresh metadata. No broker calls occur.
+System lists reject manual add/remove through the persistence API. Inspect refresh metadata to determine whether a provider refresh has populated a list. See [watchlists](watchlists.md) for management commands.
 
 ## ETF metadata (version 4)
 
