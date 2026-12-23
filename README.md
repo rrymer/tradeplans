@@ -1,8 +1,6 @@
 # TradePlans
 
-TradePlans is a Python library for defining, validating, monitoring and, ultimately, executing declarative trading strategies. Charles Schwab is the current broker integration. The command-line interface provides account monitoring, market data, analytics, alerts, explicit order submission and strategy previews.
-
-**Development status:** YAML loading, diagnostic execution, synthetic playback, durable journal/recovery primitives and explicit read-only broker adoption are implemented. Explicit `strategy run --submit` can send real orders. Use synthetic playback for offline testing.
+TradePlans is a Python library and CLI for defining, validating, monitoring, simulating and executing declarative trading strategies with Charles Schwab. It also provides account reporting, market data, analytics and alerts. Live strategy execution requires explicit submission authorization.
 
 ## Create a strategy
 
@@ -81,31 +79,11 @@ There is no update or automatic versioning. Changed bytes prevent execution.
 Removal preserves files and history. Archive or rename files yourself before
 reinstalling. A previous installation's instances remain available for inspection.
 
-### Dedicated Windows services
+### Strategy services
 
-Each installed strategy owns one demand-start Windows service until removal,
-even while stopped. Starting a new instance or resuming an existing one uses
-the same slot. Windows owns process lifetimes. No supervisor daemon is needed.
-Linux and macOS continue to create per-strategy systemd user units and launchd
-agents respectively.
+Each installed strategy occupies one demand-start Windows service slot until removal. Linux and macOS use per-strategy systemd user units and launchd agents, respectively. Keep the environment, database path, credential profile and Python installation consistent across workers and the controller.
 
-Select the same environment, credential profile and stable Python installation
-in both shells. Verify the absolute database path with `tradeplans db status`.
-Use an installed package in a trusted, administrator-controlled environment.
-Protect the interpreter, package files, activation scripts and configuration
-from changes by less privileged users. Never elevate MCP or the tunnel.
-The database and lock directory need read/write access for the controller
-and service account. Give the worker read access to installed YAML and access
-to its own credential store. Treat anyone who can change the database or
-issue management requests as a trusted strategy operator.
-
-In an **elevated PowerShell** window, provision an initial pool. Replace the
-example users with real Windows users. Both options default to the current
-identity. For separate accounts, specify them explicitly on every maintenance
-operation. Choose an ordinary worker user with the Windows **Log on as a
-service** right. Provisioning verifies that right at service logon. Error 1385
-means the account lacks the required logon permission. Enter its password
-once at the hidden local prompt. Never pass it as an argument or in chat.
+On Windows, provision slots from an elevated PowerShell session. The worker account needs Log on as a service, access to its credential store and read/write access to the database and lock directory. The operator receives per-slot status, start and stop permissions. Protect the installed runtime, configuration and YAML files.
 
 ```powershell
 $worker = "$env:COMPUTERNAME\TradePlansWorker"
@@ -113,58 +91,16 @@ $operator = "$env:COMPUTERNAME\TradePlansOperator"
 tradeplans services provision --count 3 --account $worker --operator $operator
 ```
 
-The operator receives per-slot query status, start and stop rights. Existing
-permissions are preserved. Operators must also be able to enumerate services.
-No SCM creation, deletion or service configuration permission is granted.
-Provisioning pins the operator's Windows SID in each service command.
-Before reporting readiness, each worker grants that user
-`PROCESS_QUERY_LIMITED_INFORMATION` on its own process so the controller
-can verify creation time. This grant expires with the process. It adds no
-memory access, termination or debugging rights. Existing permissions remain
-in effect. A failed grant blocks startup and is recorded in `exit_detail`.
-Use a normal PowerShell window for all strategy operations and MCP.
+Manage strategies from a normal operator shell. `tradeplans services status` or MCP `service_status` reports capacity and assignments. Installation requires a vacant slot.
 
-```powershell
-tradeplans services status
-tradeplans strategy list
-```
-
-MCP exposes the same read-only capacity and assignments through
-`service_status`. When full, install returns `NO_AVAILABLE_SERVICES` before
-writing YAML. Remove an inactive strategy or ask an administrator to add slots.
-Service names include a hash of the database path and a four-digit slot number.
-Keep that path fixed. There is no automatic reallocation or restart.
-
-Use the following commands only for maintenance in an elevated shell.
+For maintenance, use an elevated shell with the original environment:
 
 ```powershell
 tradeplans services repair --account $worker --operator $operator
 tradeplans services deprovision --count 1 --account $worker
 ```
 
-For slots created before the operator SID was recorded, update the installed
-package and run the **repair** command once with the original worker and
-operator accounts. Use the original environment and Python installation.
-Repair appends the operator SID only to an exact match for the old service
-command. Existing strategy assignments and credentials remain intact.
-Repeat repair after any busy slots have stopped. Restart MCP as the operator.
-
-Provision adds the requested count. Deprovision selects the highest-numbered
-stopped, unassigned slots. Repair restores missing assigned services and adds
-missing operator permissions on stopped slots. It skips busy services and
-refuses unexpected executable or identity changes. It does not revoke previous
-grants or rotate passwords. Inspect status after any partial failure, since
-SCM operations are not transactional. Retire slots before changing the
-interpreter, environment paths or account. Review any ACL or configuration
-drift locally.
-
-**Upgrading from the original Windows alpha.** Back up the database first.
-Stop legacy workers and reconcile exposure before upgrading. Retire the old
-dedicated service administratively after confirming its exact identity, then
-remove the inactive registration and reinstall from the preserved YAML.
-Old registrations cannot start on the new pool. A prior failed MCP installation
-can retry identical bytes at the same path if the registry records INSTALL_FAILED.
-Other existing files still block MCP writes.
+Provision adds slots. Deprovision removes the highest-numbered stopped, unassigned slots. Repair restores missing assigned services or operator permissions on stopped slots; it skips busy services. Inspect status after failures. Retire slots before changing their interpreter, environment paths or account.
 
 ### Execution and MCP
 
@@ -182,10 +118,7 @@ block removal and fresh trading starts. The manager never automatically restarts
 uv run --locked --extra mcp tradeplans-deploy mcp serve --port 8000
 ```
 
-Connect a trusted client to `http://127.0.0.1:8000/mcp` over Streamable HTTP.
-This listener has no authentication. Keep it private. Only enable `--allow-live`
-when every local caller is trusted to trade. Each live start or resume also
-requires the literal boolean `submit=true`. No tool accepts an environment override.
+Connect the authenticated tunnel client to the loopback MCP endpoint over HTTPS using [mutual TLS](docs/loopback-mtls.md). Live start and resume require the server’s `--allow-live` setting and the request boolean `submit=true`. Tools use the server’s configured environment.
 
 #### Windows deployment runner service
 
@@ -195,35 +128,16 @@ TradePlans or migrate the database.
 
 #### Windows MCP service
 
-Instead of leaving a foreground MCP process running, provision a dedicated
-Windows service for the selected TradePlans database. Use the **same
-non-admin operator account that already controls the strategy worker slots**
-and has access to the configured native credential store. The account needs
-**Log on as a service**, access to the installed Python environment, config,
-database, and strategy files. Keep the same TradePlans environment variables in
-the elevated provisioning shell and subsequent operator shells.
-
-Install TradePlans with the MCP extra first (`uv sync --locked --extra mcp`).
-Stop the foreground server before starting the service to avoid a port conflict.
-In an elevated PowerShell, provision the service:
+Install with `uv sync --locked --extra mcp`. Use the same non-admin operator account that controls worker slots and can access the database, configuration and credential store. Configure [mutual TLS](docs/loopback-mtls.md). From an elevated PowerShell session:
 
 ```powershell
 $operator = "$env:COMPUTERNAME\TradePlansOperator"
 tradeplans-deploy mcp provision --account $operator --port 8000
 ```
 
-Enter the Windows account password at the hidden prompt. The service is
-registered stopped, configured to start automatically at Windows boot, and
-runs as the specified account, not LocalSystem. Add `--manual-start` to
-disable boot startup; add `--allow-live` only to enable explicitly authorized
-live strategy starts and resumes. The default disables those live actions.
-The HTTP listener is always unauthenticated **loopback only**
-(`http://127.0.0.1:8000/mcp` by default); do not expose it directly.
-The configured account receives only query-status, start and stop rights
-to the MCP service; `--operator` can instead grant those rights to a separate
-Windows service manager user.
+The listener uses HTTPS on loopback. The service starts automatically at boot unless provisioned with `--manual-start`. Add `--allow-live` to enable explicit live strategy start and resume requests.
 
-From a normal PowerShell as that operator, using the same selected environment:
+From a normal operator shell:
 
 ```powershell
 tradeplans-deploy mcp start
@@ -232,21 +146,7 @@ tradeplans-deploy mcp restart
 tradeplans-deploy mcp stop
 ```
 
-Status reports Windows SCM state, PID, and exit codes (not brokerage health).
-RUNNING is reported after HTTP startup; check port conflicts and Windows
-service errors if startup fails. A successful stop drains the HTTP server
-without terminating strategy workers, cancelling brokerage orders or closing
-positions. Avoid stopping MCP while a request is in flight. The SCM operation
-waits for the requested lifecycle state or reports failure/timeout.
-
-Stop/deprovision the dependent tunnel before stopping/removing MCP.
-In an elevated shell, remove only the stopped MCP service with
-`tradeplans-deploy mcp deprovision`. This does not remove the configuration, database,
-journal, strategies, or worker service slots. Provisioning pins the interpreter,
-package directory, selected environment, port and live setting. To change those
-settings or relocate the package installation, stop and deprovision from the
-original installation, then provision again. The service does not perform
-automatic software updates or database migrations.
+Status reports SCM state, process ID and exit codes. Stop the dependent tunnel before stopping MCP. Stopping MCP drains its listener and leaves the strategy workers running. Stop and deprovision the service from the original installation before changing pinned runtime or provisioning settings. Deprovision preserves strategies and the database.
 
 Read with `list_strategies`, `get_strategy`, `list_instances`, and `get_instance`.
 Use `install_strategy(strategy_yaml)`, `start_strategy(strategy_id, submit=true)`,
@@ -293,23 +193,6 @@ holdings, or restarts a strategy. Request abandonment explicitly and only
 after reviewing outstanding positions. The optional reason defaults to
 `Operator requested abandonment`.
 
-### Chat client instructions
-
-Keep lookup and execution in separate user requests. Reject any management
-command lacking the literal full target ID in that message, including “resume
-that one” and “find it and stop it”. Never infer an ID from a previous response,
-even for a single match. Ask for explicit live authorization each time. The
-server validates IDs but cannot verify which words the user typed.
-
-A client with Library access can refresh `strategies.json` and `instances.json`
-from the list tools after commands and append timestamp, environment, operation,
-IDs and result code to `activity.jsonl`. Keep these snapshots separate per
-environment. Exclude credentials and YAML. The server has no Library access.
-Treat snapshots as discovery aids and query the service for current state.
-
-Run the integration tests with
-`uv run --locked --extra mcp python -m unittest tests.test_services tests.test_service_pool tests.test_mcp_server`.
-
 ## Package organization
 
 The source lives under `src/tradeplans/`:
@@ -326,7 +209,7 @@ The source lives under `src/tradeplans/`:
 | `integrations` | Notification provider contracts and Gmail implementation |
 | `cli` | Application entry point, argument parser, dispatcher, command handlers and output formatting |
 
-The broker-independent strategy and execution contracts are distinct from the Schwab implementation. Some existing reporting and service modules still consume Schwab-native data; additional separation is future work.
+The strategy and execution contracts are broker-independent; Schwab provides the broker implementation.
 
 Further documentation:
 
@@ -497,7 +380,7 @@ Use `positions list` for one snapshot, or `positions monitor` to print updates
 every 15 seconds (adjustable with `--interval`). Add `--in-place` to explicitly
 clear and redraw the same terminal area on each update. The default display omits
 the long internal UUID column; use `--include-ids` when you need to reference
-a position for monitoring or future position analytics:
+a position for monitoring:
 
 ```bash
 uv run tradeplans positions list
@@ -713,7 +596,7 @@ options, 1 for stocks). Unknown inputs raise an error instead of generating
 a made-up number. Closing commissions, fees, and previously realized executions
 are **not** included. This metric is available through
 `tradeplans.portfolio.metrics.calculate_position(position_id, "pnl")` for
-future TradePlans use and deliberately is not a history metric. Values reflect
+TradePlans use and deliberately is not a history metric. Values reflect
 the latest fetched Schwab account snapshot, not a continuously executed fill.
 
 ## Analytics and market data
@@ -840,8 +723,7 @@ local secret manager, or run `tradeplans auth set gmail_app_password`.
 Environment injection takes precedence over the native store. The default
 account is `gmail_app_password` in the `schwabbot` namespace.
 
-Submission success means SMTP acceptance, not delivery or a ChatGPT
-notification. Failures raise `EmailDeliveryError` without automatic
+Submission success means SMTP acceptance, not confirmed delivery. Failures raise `EmailDeliveryError` without automatic
 retries; callers own retry policy and audit logging. No new dependencies.
 
 
@@ -968,45 +850,9 @@ See [database schema documentation](docs/database.md) for table and index
 semantics.
 
 
-### YAML TradePlans (preview, simulation and adoption)
+### YAML TradePlans
 
-Use the same YAML parser from the CLI and from notebooks:
-
-```bash
-tradeplans positions add --plan ./plans/example.yaml
-```
-
-```python
-from tradeplans import get_loader
-plan = get_loader("./plans/example.yaml").load()
-```
-
-TradePlans declare positions and named steps under `strategy`. Each step
-contains ordered rules with a `when` expression, explicit `repeat` policy,
-and an ordered `actions` list. Use `when: {op: "*"}` for unconditional
-evaluation (distinct from two-operand multiplication). Only
-`{action: ADVANCE}`, last in a rule, follows the step's declared destination;
-a step without a destination is terminal. Ordinary actions accept
-`on_failure: accept` or `on_failure: suspend` (default). Unresolved broker
-effects cannot be accepted. Legacy blocks, then/next and STOP are unsupported.
-The loader safely parses, compiles and validates the finite plan graph.
-Plain strategy runs are read-only diagnostics; `--dry-run` simulates fills. Explicit `strategy run ... --submit` enables the supported durable live actions. `positions add --plan ... --submit` remains disabled. See
-[TradePlan loading](docs/tradeplan-loading.md) for the current supported subset.
-
-### Adopt an existing position
-
-Use the [complete adoption example](docs/tradeplan-loading.md#adopt-an-existing-position) with the exact option contract or equity symbol you already hold.
-
-```bash
-uv run tradeplans strategy run plan.yaml --submit --once
-uv run tradeplans strategy run --list --plan plan.yaml
-uv run tradeplans db tail INSTANCE_ID -n 20
-uv run tradeplans strategy run plan.yaml --submit --resume INSTANCE_ID --once
-```
-
-The first command starts a fresh durable instance and evaluates one update. The resume command restores an existing clean rule boundary, checks the exact YAML hash and reconciles account holdings. Listing is offline and sorts unfinished runs first, newest activity first within each group; unique instance ID prefixes are accepted for resume. Without `--once`, live mode polls until completion, suspension or interruption. The live flag authorizes real orders if a CLOSE rule triggers.
-
-`ADOPT` claims a specified quantity of existing long equity shares or single-leg standard long equity option contracts. It does not buy, sell, cancel, or move securities at Schwab. `account.positions.<alias>.quantity` reports the matching account holding; `positions.<alias>.quantity` reports this instance's attributed quantity. Claims are persistent in SQLite. Do not manually trade the same instruments during management; aggregate holdings cannot establish individual lot attribution. Use `strategy abandon INSTANCE_ID` to permanently release local ownership after reviewing the journal. Test with mocks or an isolated database before adopting real holdings.
+See [TradePlan definitions and examples](docs/tradeplan-loading.md) for syntax and [adoption and recovery](docs/execution.md#adopt-existing-holdings-read-only-broker-mode) for managing existing holdings.
 
 ### Independent live processes
 

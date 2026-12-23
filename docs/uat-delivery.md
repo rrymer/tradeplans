@@ -1,9 +1,6 @@
 # UAT prerelease artifact delivery
 
-This is the delivery-only step of #83. It does not install software, execute
-the downloaded wheel or dependencies, start/stop services, migrate databases,
-or access any brokerage API or credential. The existing runner service
-continues to manage the GitHub Actions process only.
+The delivery workflow verifies and stages prerelease artifacts for the separate UAT integration service. It does not execute the wheel, modify services or migrate databases.
 
 ## Trust boundary (read before enabling)
 
@@ -15,17 +12,7 @@ environment approval are not runner-level access control. GitHub advises
 against self-hosted runners on public repositories. A persistent runner can
 also retain compromised state across jobs.
 
-Do not enable this on a trading host that is exposed to untrusted workflows.
-A restricted Windows account and ACLs are necessary but not sufficient:
-a local runner process may be able to reach an unauthenticated loopback MCP
-listener even when its database and credential files are unreadable. Keep
-production and live-capable MCP endpoints inaccessible to the runner.
-The intended production boundary remains a private deployment repository with
-server-side runner/workflow restrictions (see #83). For a public-repository
-UAT experiment, use an isolated disposable/non-trading Windows host with no
-broker credentials or accessible live services; otherwise use the local
-read-only pull alternative below. Do not mistake a successful artifact
-verification for proof the runner has not already been compromised.
+Keep the runner isolated from brokerage credentials and live services. Mutual TLS protects the loopback MCP listener; restrict access to its client certificate and private key. A restricted account, ACLs and a verified artifact do not establish that a runner is uncompromised. Use the local read-only pull procedure below if untrusted workflows can reach the runner.
 
 Before enabling:
 
@@ -45,7 +32,7 @@ Before enabling:
 ## Operator bootstrap
 
 The verifier is a standalone standard-library Python script at
-`src/tradeplans_deploy/delivery.py`. After reviewing and merging the PR,
+`src/tradeplans_deploy/delivery.py`. From the reviewed repository,
 copy the exact reviewed script into an operator-controlled local software
 directory **outside** the runner's writable workspace. It can use the
 environment-local Python 3.14 runtime if the runner has read/execute
@@ -292,10 +279,7 @@ Only a complete verified bundle is renamed into
 Failures leave no staged partial bundle. Retries of the same delivery
 reverify the existing directory and never overwrite it; a different build
 attempt gets its own directory. Logs identify the release and outcome.
-An inbox writable by the runner is not a permanent trust boundary: a future
-installer must independently reverify all metadata/attestations and digests
-under its own identity before installation. Never automatically execute
-anything from the inbox.
+The runner-writable inbox is a staging area. The separate [integration service](uat-activation.md) validates the independently approved wheel digest and package manifest before preparing a worker tree.
 
 ## Local pull alternative
 
@@ -310,21 +294,6 @@ delivery workflow run. Example (substitute paths and IDs):
 & $python -I -S $script stage --gh $gh --inbox "$uat\incoming" --run-id 123 --attempt 1
 ```
 
-This requires no public-repository runner on the trading host. A later
-local scheduled puller/private delivery workflow can reuse the same
-verifier without allowing untrusted GitHub jobs onto the host.
+This requires no public-repository runner on the trading host.
 
-## UAT acceptance
-
-After configuring the appropriate isolated host, publish a prerelease as
-above. Confirm the hosted build and authorization jobs succeed, the
-self-hosted delivery job succeeds, and only the expected five files appear
-in the inbox. Verify inactive strategy workers, services, installed wheel,
-config and database are unchanged. Test a repeated delivery, a stable
-release (skip), a UAT tag build (no delivery), and an altered bundle
-(rejection, no new directory). Use a disposable system for adverse
-runner security tests. No installation, rollback or production deployment
-is authorized by this PR.
-
-The next step is [independent UAT candidate preparation](uat-activation.md),
-which builds a verified inactive environment without changing services.
+Verify the successful delivery and five staged files before [candidate preparation and activation](uat-activation.md).

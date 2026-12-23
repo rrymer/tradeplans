@@ -67,64 +67,14 @@ with the original bootstrap. Existing non-baseline locations without recorded
 deployment history cannot be rollback targets. Never rebuild a lost bridge
 from runner-controlled inputs.
 
-## Operator protocol
+## Prepare and activate a release
 
-* For an explicit user-supplied UAT prerelease tag, independently verify the
-  immutable GitHub release, signed main commit, successful canonical release
-  workflow, run attempt, attestations and wheel SHA-256 from the verified build
-  manifest. The Actions ZIP digest is **not** the wheel digest. If independent
-  evidence is unavailable, stop. Keep the reviewed JSON path list outside the
-  repo and runner. Generate it on a trusted workstation with
-  `tradeplans-deploy release-manifest <trusted-wheel>`. Review changes before
-  updating the external list. Never derive the expected list from incoming.
-* Call approve_release(tag, filename, sha256, manifest) where filename is the
-  exact inbox-relative POSIX name, for example
-  `release-42-run-4-attempt-1/tradeplans-0.5.0.dev3-py3-none-any.whl`.
-  This is a new attempt even on retry. No arbitrary directories, discovery or
-  wildcard matching. The service checks SHA before parsing, exact package paths,
-  bounded pure-Python wheel layout, identity and integer SCHEMA_VERSION.
-  A unique selector-compatible directory is used per attempt. Preparation
-  copies baseline dependencies into an isolated worker site-packages tree,
-  replacing both TradePlans packages without running their code. This tree
-  is for the existing base-Python worker bootstrap, not a standalone CLI venv.
-  Dependency changes require local maintenance. There is no dependency
-  resolution, behavioral testing or guarantee of database compatibility
-  beyond schema version equality.
-* Poll release_status(request_id) until READY_TO_DEPLOY or failure. Show the
-  tag, digest, current version and outcome. Stop and wait for a **new** human
-  instruction naming the tag. Call deploy_release(tag) only on that instruction.
-  A failed or pending newer preparation blocks use of a stale candidate.
-  rollback(version) accepts an explicit previously selected version without v.
-  Both operations recheck the protected tree and schema and use the pool lock.
-  MCP verifies assignments, an intervening install invalidates the guard, and
-  SCM definitions and stopped state are checked at cutover. Use only upgraded
-  management clients for assignments. No service starts or order submissions.
-  The next authorized strategy start loads the selected packages.
-* Inspect release_status for completion. QUEUED means unconfirmed. Approvals
-  expire after 60 seconds unclaimed. Claim consumes the manifest and permission
-  atomically. A crash after selection is reconciled from current on restart.
-  Failures never retry automatically. Correct the cause and explicitly repeat
-  the request. Retain the database and previously deployed trees. Remove stale
-  incomplete trees only during local maintenance after checking history.
-  Keep an eye on disk usage since each attempt can copy baseline dependencies.
+Independently verify the immutable GitHub prerelease, signed main commit, canonical build workflow, attestations, exact run attempt and wheel SHA-256. The Actions ZIP digest is distinct from the wheel digest. Generate the expected package path manifest on a trusted workstation with `tradeplans-deploy release-manifest <trusted-wheel>`; keep it outside the runner and inbox.
 
-## Windows acceptance
+1. Call `approve_release(tag, filename, sha256, manifest)` with the exact inbox-relative wheel path (such as `release-42-run-4-attempt-1/tradeplans-0.5.0.dev3-py3-none-any.whl`). The integrator validates the digest, package paths, wheel layout, identity and schema version, then copies baseline dependencies and replaces the TradePlans packages in a new isolated worker tree without executing wheel code.
+2. Poll `release_status(request_id)` until READY_TO_DEPLOY. Preparation leaves the current selector unchanged. Approval expires after 60 seconds if unclaimed; a failed or pending newer preparation blocks stale candidates.
+3. Separately call `deploy_release(tag)` to select the prepared tree. The service rechecks the protected tree, schema, assignments and stopped workers under the pool lock. The next authorized strategy start loads the selected packages.
+4. Inspect `release_status` and `strategy_version` to confirm the selected release. `rollback(version)` selects a previously deployed version (without the v prefix), subject to the same guards.
 
-With the dev4 infrastructure already provisioned, dev5 is a strategy-only
-end-to-end test; no service registration changes or infrastructure upgrade
-are needed to exercise the bridge. Record the initial release_status and
-strategy_version and verify every worker is stopped and unassigned. Publish
-the approved prerelease, confirm its hosted build and delivery, then verify
-the independent wheel digest and external manifest before requesting
-preparation. Confirm READY_TO_DEPLOY and the unchanged selector. A separate
-explicit deployment instruction selects the candidate; confirm release_status
-and strategy_version again. Rollback to the recorded baseline requires a
-separate explicit request. Do not start a live strategy merely to test the
-deployment mechanism.
+Preparation uses baseline dependencies; changes to dependencies require local maintenance. Deployment and rollback leave service definitions and the database unchanged and do not start workers. Failed requests require a new explicit attempt. Retain previously deployed trees for rollback.
 
-Exercise service stop/start, offline approval expiry, runner access denial,
-substituted wheel rejection, missing manifest entry and retry. Prepare while
-a strategy is assigned, confirm deploy refuses, then remove the assignment.
-Check the selector is unchanged until a separate deployment. Verify the next
-worker version in a controlled UAT session and roll back to the baseline.
-Check that neither operation changes MCP, runner, tunnel or service definitions.

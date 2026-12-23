@@ -3,7 +3,7 @@
 The Windows listener and the tunnel client require TLS on 127.0.0.1.
 The separate /readyz health listener remains HTTP. The tunnel service
 passes certificate **paths** using --mcp.client-cert, --mcp.client-key and
---ca-bundle. No change to the ChatGPT connector or control-plane credentials.
+--ca-bundle. Existing connector and control-plane credentials are unchanged.
 The upstream client adds this CA to system trust for all outbound TLS,
 so use a private CA exclusively for this pair. Anyone with a suitable
 client certificate from this CA can authenticate. Protect both endpoints

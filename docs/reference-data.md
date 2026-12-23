@@ -1,4 +1,4 @@
-# Reference data (issue #23, phase 1)
+# Reference data
 
 The module is `tradeplans.analytics.symbols`. Imports have no network or database side effects.
 The transport and parsers are independent of Schwab, CLI and SQLite.
@@ -8,18 +8,11 @@ The transport and parsers are independent of Schwab, CLI and SQLite.
 - Nasdaq Trader: documented symbol directory formats at https://www.nasdaqtrader.com/Trader.aspx?id=SymbolDirDefs .
   HTTPS files under https://www.nasdaqtrader.com/dynamic/SymDir/ .
   Fetch both listing files and exclude test issues. Preserve punctuation and exchange codes;
-  symbols are not yet canonical broker identifiers. Timestamp is file creation time, not trade date.
+  symbols retain their provider identities. Timestamp is file creation time, not trade date.
   Public listing lookup terms are described at https://www.nasdaqtrader.com/Trader.aspx?id=symbollookup .
 - OCC: documented batch endpoint at https://www.theocc.com/specialpages/batch-processing-changes .
   Explicit report date and raw XML download only. Do not treat raw response as validated membership.
-- Cboe weekly options: https://www.cboe.com/markets/us/options/symbol-directory/weeklys-options .
-  Exchange-specific coverage; download schema and terms still require verification.
-- iShares holdings: https://www.ishares.com/us/products/239726/ishares-core-s-and-p-500-etf-ivv .
-  ETF holdings are proxies, not authoritative index memberships; verify terms and coverage before implementation.
-
-Live downloads and applicable data-use terms have not been fully verified. Do not enable
-automatic retrieval, redistribution or production bootstrap until those checks are complete.
-The test fixtures are synthetic and contain no provider data.
+Provider downloads are subject to the source’s data-use terms.
 
 ```python
 from tradeplans.analytics.symbols import fetch_directories

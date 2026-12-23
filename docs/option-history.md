@@ -9,7 +9,7 @@ The analytics.options module captures chains, registers contracts and optionally
 
 Composite foreign keys prevent mixing underlyings or providers across a snapshot and contract. Indexes support expiration/strike stack traversal, underlying capture history and contract history. A trigger rejects observations attached to failed captures. The collector inserts successful capture, contracts and observations in one transaction, validate actual contract_count and capture scope, and record failed attempts separately. No automatic purging, backfill or scheduling. Repeated captures append rather than overwrite; quote time is not the capture clock.
 
-Source fields are based on the saved Schwab Market Data API chain example; the full live payload and IV units have not yet been validated. No broker calls are added by the migration.
+Source fields follow the Schwab Market Data API chain example; IV unit conventions require verification before interpreting values.
 
 ## Population and queries
 
