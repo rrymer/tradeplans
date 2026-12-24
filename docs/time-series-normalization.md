@@ -154,6 +154,20 @@ Order comes from bar_start, datetime, a DatetimeIndex or finally row order.
 The output preserves input order and index. Nullable booleans distinguish
 incomplete reference windows and missing measurements from False.
 
+### Close-to-close direction
+
+```python
+bars["has_higher_close"] = analytics.trend_higher_close(bars)["has_higher_close"]
+bars["has_lower_close"] = analytics.trend_lower_close(bars)["has_lower_close"]
+```
+
+Each label compares the current close strictly with the previous observed
+close of the same symbol, not with the current open or a rolling extreme.
+Equal closes are False in both directions. Only close is required; the
+ordering and symbol rules above also apply. The first observation and a
+comparison involving a missing close return nullable Boolean NA.
+Comparisons span sessions and do not infer omitted candles from timestamps.
+
 ### Rogers–Satchell variance
 
 For equal-duration candles from one instrument in time order:
