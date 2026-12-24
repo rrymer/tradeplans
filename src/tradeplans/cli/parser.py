@@ -43,7 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     auth_commands = auth.add_subparsers(dest="auth_command", required=True)
     provision = auth_commands.add_parser("set", help="Store a credential using a hidden prompt")
     provision.add_argument("name", choices=("client_id", "client_secret", "gmail_app_password"))
-    auth_commands.add_parser("login", help="Authorize interactively")
+    login = auth_commands.add_parser("login", help="Authorize interactively")
+    login.add_argument("--manual", action="store_true",
+                       help="Paste the HTTPS callback URL instead of launching a callback server")
     auth_commands.add_parser("status", help="Show local authorization status")
     auth_commands.add_parser(
         "refresh",

@@ -410,6 +410,12 @@ uv run tradeplans auth status
 uv run tradeplans auth login
 ```
 
+If using the [static macOS HTTPS callback](deploy/macos/schwab/README.md)
+for remote reauthorization, use `uv run tradeplans auth login --manual`
+for local login as well. Copy the full callback URL into the hidden
+terminal prompt. No ephemeral callback server or Apache configuration
+switch is needed.
+
 Login still requires the HTTPS callback described above. Token refresh writes
 to the same store. Windows uses local generic credentials with a distinct
 target per namespace and field. Linux needs an accessible session D-Bus and

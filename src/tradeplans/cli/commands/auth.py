@@ -32,7 +32,7 @@ def run(args: argparse.Namespace) -> int:
 
         if args.auth_command == "login":
             from tradeplans.brokers.schwab.auth import login
-            login()
+            login(manual=args.manual)
             print("Schwab authorization successful.")
             return 0
 
