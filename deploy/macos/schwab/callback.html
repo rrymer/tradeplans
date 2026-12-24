@@ -18,10 +18,10 @@
 <main>
   <small>TRADEPLANS</small>
   <h1>Schwab authorization</h1>
-  <p id="message" role="status">No callback received. Start authorization in ChatGPT.</p>
+  <p id="message" role="status">No callback received. Start authorization in TradePlans or ChatGPT.</p>
   <textarea readonly autocomplete="off" spellcheck="false" aria-label="Callback URL" rows="6"></textarea>
   <button disabled>Copy callback URL</button>
-  <p>This URL contains a temporary credential. Paste it only in the requesting chat. Close this tab after copying.</p>
+  <p>This URL contains a temporary credential. Paste it only in the terminal or chat that requested authorization. Close this tab after copying.</p>
 </main>
 <script>
 (() => {
@@ -34,8 +34,8 @@
   field.value = url.href;
   copy.disabled = false;
   message.textContent = url.searchParams.has('error')
-    ? 'Schwab returned an error. Cancel the pending request in ChatGPT.'
-    : 'Copy and paste into ChatGPT immediately. The code expires quickly.';
+    ? 'Schwab returned an error. Return to the requesting terminal or chat.'
+    : 'Copy and paste into the requesting terminal or chat immediately. The code expires quickly.';
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(field.value);

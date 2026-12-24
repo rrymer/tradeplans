@@ -81,14 +81,30 @@ the address bar drops the query and reload clears the page. Confirm the
 dummy query is absent from access logs. Check a Jupyter notebook and
 its kernel connection before real use.
 
-### Switch to Mac CLI login or roll back
+### Local CLI login
 
-Both workflows use exactly the same URL. For interactive login on the
-Mac, uncomment `Define TradePlansLocalCLI` in the installed vhosts file,
+Leave the static callback enabled (keep `Define TradePlansLocalCLI`
+commented out) for both local and remote authorization. On the Mac, run:
+
+```sh
+uv run tradeplans auth login --manual
+```
+
+Authenticate in the browser, copy the full callback URL from the static
+page and paste it at the hidden terminal prompt. The CLI validates the
+redirect and state before exchanging the code and saving tokens in the
+local credential store. Paste promptly; the session expires after the
+configured login timeout. Do not paste a local callback into ChatGPT.
+No Apache reload or Python HTTP listener is needed for manual login.
+
+For the original automatic CLI flow without `--manual`, uncomment
+`Define TradePlansLocalCLI` in the installed vhosts file,
 run `sudo /usr/sbin/httpd -t && sudo /usr/sbin/apachectl graceful`, then
 start the local CLI login. Comment out the Define and repeat the check
 and graceful reload to restore remote mode. No switch is needed for
 Windows CLI login or routine remote reauthorization.
+
+### Rollback
 
 For rollback restore the saved httpd.conf, httpd-vhosts.conf and any
 other edited includes to their original paths. Check syntax and fully

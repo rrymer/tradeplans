@@ -1,7 +1,8 @@
-"""Schwab OAuth authentication using native credential storage and an ephemeral callback server."""
+"""Schwab OAuth authentication using native credential storage and local callbacks."""
 from __future__ import annotations
 
 import base64
+import getpass
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 import webbrowser
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -220,8 +222,30 @@ def complete_authorization(code: str) -> str:
         return payload["access_token"]
 
 
-def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS) -> str:
+def _manual_login(url: str, state: str, timeout: int) -> str:
+    """Accept a callback from an existing HTTPS receiver without binding a socket."""
+    deadline = time.monotonic() + timeout
+    print("Opening Schwab authorization in your browser...")
+    print(f"Copy the full callback URL from {conf.REDIRECT_URI} and paste it below.")
+    if not webbrowser.open(url):
+        print(f"Open this authorization URL in your browser: {url}")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            callback_url = getpass.getpass("Paste callback URL (hidden): ")
+    except (EOFError, getpass.GetPassWarning):
+        raise AuthError("A terminal with hidden input is required.") from None
+    except KeyboardInterrupt:
+        raise AuthError("Schwab authorization cancelled") from None
+    if time.monotonic() >= deadline:
+        raise AuthError("Timed out waiting for Schwab OAuth callback")
+    return complete_authorization(callback_code(callback_url, state))
+
+
+def login(*, timeout: int = conf.LOGIN_TIMEOUT_SECONDS, manual: bool = False) -> str:
     url, state = begin_authorization()
+    if manual:
+        return _manual_login(url, state, timeout)
     outcome: dict[str, str] = {}
     completed = threading.Event()
 
