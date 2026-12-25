@@ -233,3 +233,30 @@ This corrects SD bias under independent Gaussian sampling. It does not
 guarantee calibrated tails for empirical returns, volumes or variance
 features. See Sinclair, Volatility Trading (2008), chapter 2, adapting
 the factor to the sample variance denominator n−1.
+
+## Price-level context
+
+```python
+profile = analytics.expanding_volume_profile(bars, bin_bps=10, min_periods=60)
+sma = analytics.daily_sma_distances(bars, daily, windows=(9, 21, 50, 100, 200))
+```
+
+These functions accept multiple instruments with a `symbol` column and preserve
+input row order. The expanding volume profile uses fixed log-price bins and
+allocates each bar's volume equally among the bins touched by its low-high
+range. This is an OHLCV approximation of volume at price. At each close it
+reports the prior profile's mass share, mid-bin cumulative percentile, and
+z-score of the current bin's mass across all previously spanned bins including
+empty bins. No current or future candle updates the reference before scoring.
+
+Daily SMA features require timezone-aware intraday `bar_start` and native
+daily `session_date` (timezone-naive exchange date) and `close`. The SMA is
+computed through the session strictly preceding the current intraday session.
+For each window, the raw distance is `(close - SMA) / SMA`, and its z-score uses
+the preceding completed daily distances from their own prior-day SMAs. The
+reference window defaults to the SMA horizon; set `reference_window` to
+override it. Missing scheduled daily sessions should be supplied as NaN
+closes, preventing incomplete windows from silently spanning missing sessions.
+With the default reference window a 200-day SMA z-score needs 400 preceding
+daily closes. All distances are signed and dimensionless; none uses a
+cross-stock price level.
